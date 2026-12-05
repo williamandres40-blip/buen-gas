@@ -107,6 +107,17 @@ class GastoDB(Base):
     ubicacion_id = Column(Integer, ForeignKey("ubicaciones.id"), nullable=True)
     mensajero_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
 
+class RecogidaDB(Base):
+    __tablename__ = "recogidas"
+    id = Column(Integer, primary_key=True, index=True)
+    mensajero_id = Column(Integer, ForeignKey("usuarios.id"))
+    admin_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    monto = Column(Numeric(10, 2))
+    estado = Column(String, default="PENDIENTE") # PENDIENTE, CONFIRMADA
+    fecha_creacion = Column(DateTime, default=datetime.utcnow)
+    fecha_confirmacion = Column(DateTime, nullable=True)
+
+
 class MovimientoInventarioDB(Base):
     __tablename__ = "movimientos_inventario"
     id = Column(Integer, primary_key=True, index=True)
@@ -374,7 +385,10 @@ def listar_mensajeros(db: Session = Depends(get_db), current_user: UsuarioDB = D
             if pendientes == 0:
                 m.estado = "DISPONIBLE"
     db.commit()
-    return mensajeros
+    return [{
+        "id": m.id, "username": m.username, "rol": m.rol,
+        "ubicacion_id": m.ubicacion_id, "estado": m.estado
+    } for m in mensajeros]
 
 @app.post("/api/v1/usuarios/{usuario_id}/liberar")
 def liberar_mensajero(usuario_id: int, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
@@ -389,7 +403,10 @@ def liberar_mensajero(usuario_id: int, db: Session = Depends(get_db), current_us
 
 @app.get("/api/v1/clientes")
 def listar_clientes(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
-    return db.query(ClienteDB).all()
+        return [{
+        "id": c.id, "nombre": c.nombre, "telefono": c.telefono,
+        "direccion": c.direccion, "saldo_cartera": float(c.saldo_cartera)
+    } for c in db.query(ClienteDB).all()]
 
 @app.post("/api/v1/clientes")
 def crear_cliente(data: ClienteCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
@@ -399,8 +416,10 @@ def crear_cliente(data: ClienteCreate, db: Session = Depends(get_db), current_us
         raise HTTPException(400, "Nombre requerido")
     nuevo = ClienteDB(nombre=data.nombre.strip(), telefono=data.telefono, direccion=data.direccion)
     db.add(nuevo); db.commit(); db.refresh(nuevo)
-    return nuevo
-
+    return {
+        "id": nuevo.id, "nombre": nuevo.nombre, "telefono": nuevo.telefono,
+        "direccion": nuevo.direccion, "saldo_cartera": float(nuevo.saldo_cartera)
+    }
 @app.put("/api/v1/clientes/{cliente_id}")
 def editar_cliente(cliente_id: int, data: ClienteCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
     if current_user.rol != "ADMIN":
@@ -426,9 +445,13 @@ def eliminar_cliente(cliente_id: int, db: Session = Depends(get_db), current_use
 
 @app.get("/api/v1/ubicaciones")
 def listar_ubicaciones(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    query = db.query(UbicacionDB)
     if current_user.rol == "OPERARIO":
-        return db.query(UbicacionDB).filter(UbicacionDB.id == current_user.ubicacion_id).all()
-    return db.query(UbicacionDB).all()
+        query = query.filter(UbicacionDB.id == current_user.ubicacion_id)
+    return [{
+        "id": u.id, "codigo": u.codigo, "nombre": u.nombre,
+        "tipo": u.tipo, "responsable": u.responsable
+    } for u in query.all()]
 
 @app.post("/api/v1/ubicaciones")
 def crear_ubicacion(data: UbicacionCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
@@ -442,7 +465,9 @@ def crear_ubicacion(data: UbicacionCreate, db: Session = Depends(get_db), curren
 
 @app.get("/api/v1/tipos-pipeta")
 def listar_tipos_pipeta(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
-    return db.query(TipoPipetaDB).all()
+       return [{
+        "id": t.id, "codigo": t.codigo, "nombre": t.nombre
+    } for t in db.query(TipoPipetaDB).all()]
 
 @app.post("/api/v1/tipos-pipeta")
 def crear_tipo_pipeta(data: TipoPipetaCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
@@ -786,6 +811,15 @@ def liquidacion_mensajero(mensajero_id: int, db: Session = Depends(get_db), curr
 
     total_a_entregar = total_efectivo - total_gastos
 
+    # Restar las recogidas confirmadas de hoy
+    recogidas = db.query(func.sum(RecogidaDB.monto)).filter(
+        RecogidaDB.mensajero_id == mensajero_id,
+        RecogidaDB.estado == "CONFIRMADA",
+        RecogidaDB.fecha_creacion >= inicio_utc, RecogidaDB.fecha_creacion < fin_utc,
+    ).scalar() or 0
+
+    total_a_entregar -= Decimal(str(recogidas))
+
     return {
         "mensajero_id": mensajero_id,
         "total_ventas": len(ventas),
@@ -794,6 +828,7 @@ def liquidacion_mensajero(mensajero_id: int, db: Session = Depends(get_db), curr
         "credito": float(total_credito),
         "gastos": float(total_gastos),
         "total_a_liquidar": float(total_a_entregar),
+        "recogido": float(recogidas)
     }
 
 @app.get("/api/v1/mensajero/pedidos")
@@ -819,6 +854,33 @@ def listar_pedidos_mensajero(db: Session = Depends(get_db), current_user: Usuari
             "tipo_pago": v.tipo_pago,
         })
     return resultado
+
+@app.get("/api/v1/mensajero/historial")
+def historial_mensajero(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "MENSAJERO":
+        raise HTTPException(403, "Solo mensajeros")
+    
+    # Traemos los últimos 50 pedidos que NO estén pendientes
+    pedidos = db.query(VentaDB).filter(
+        VentaDB.mensajero_id == current_user.id,
+        VentaDB.estado_entrega != "PENDIENTE"
+    ).order_by(VentaDB.fecha.desc()).limit(50).all()
+    
+    resultado = []
+    for v in pedidos:
+        cliente = db.query(ClienteDB).filter(ClienteDB.id == v.cliente_id).first()
+        pipeta = db.query(TipoPipetaDB).filter(TipoPipetaDB.id == v.tipo_pipeta_id).first()
+        resultado.append({
+            "id": v.id, "fecha": v.fecha.strftime("%Y-%m-%d %H:%M"),
+            "cliente": cliente.nombre if cliente else "Sin cliente",
+            "direccion": cliente.direccion if cliente and cliente.direccion else "Sin dirección",
+            "pipeta": pipeta.codigo if pipeta else "N/A",
+            "cantidad": v.cantidad, "total": float(v.total),
+            "tipo_pago": v.tipo_pago,
+            "estado_entrega": v.estado_entrega,
+        })
+    return resultado
+
 
 @app.post("/api/v1/mensajero/entregar/{venta_id}")
 async def marcar_entrega(
@@ -988,9 +1050,54 @@ def historial_cliente(cliente_id: int, db: Session = Depends(get_db), current_us
         "historial_ventas": historial,
     }
 
-# Static files al final
-app.mount("/", StaticFiles(directory="web", html=True), name="web")
 
 @app.get("/")
 def read_root():
     return FileResponse("web/index.html")
+
+# ============================================
+# RECOGIDAS DE DINERO (MENSAJERO A ADMIN)
+# ============================================
+class RecogidaCreate(BaseModel):
+    monto: float
+
+@app.post("/api/v1/mensajero/recogidas")
+def crear_recogida(data: RecogidaCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "MENSAJERO": raise HTTPException(403, "Solo mensajeros")
+    if data.monto <= 0: raise HTTPException(400, "El monto debe ser mayor a 0")
+    
+    nueva = RecogidaDB(mensajero_id=current_user.id, monto=data.monto)
+    db.add(nueva); db.commit(); db.refresh(nueva)
+    return {"status": "success", "mensaje": "Solicitud enviada. El admin debe confirmar la recepción."}
+
+@app.get("/api/v1/mensajero/recogidas")
+def listar_recogidas_mensajero(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "MENSAJERO": raise HTTPException(403, "Solo mensajeros")
+    recogidas = db.query(RecogidaDB).filter(RecogidaDB.mensajero_id == current_user.id).order_by(RecogidaDB.fecha_creacion.desc()).all()
+    return [{"id": r.id, "monto": float(r.monto), "estado": r.estado, "fecha": r.fecha_creacion.strftime("%Y-%m-%d %H:%M")} for r in recogidas]
+
+@app.get("/api/v1/admin/recogidas/pendientes")
+def listar_recogidas_pendientes(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "ADMIN": raise HTTPException(403, "Solo admin")
+    recogidas = db.query(RecogidaDB).filter(RecogidaDB.estado == "PENDIENTE").all()
+    resultado = []
+    for r in recogidas:
+        mensajero = db.query(UsuarioDB).filter(UsuarioDB.id == r.mensajero_id).first()
+        resultado.append({"id": r.id, "monto": float(r.monto), "fecha": r.fecha_creacion.strftime("%H:%M"), "mensajero": mensajero.username if mensajero else "N/A"})
+    return resultado
+
+@app.post("/api/v1/admin/recogidas/{recogida_id}/confirmar")
+def confirmar_recogida(recogida_id: int, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "ADMIN": raise HTTPException(403, "Solo admin")
+    r = db.query(RecogidaDB).filter(RecogidaDB.id == recogida_id).first()
+    if not r: raise HTTPException(404, "Recogida no encontrada")
+    if r.estado == "CONFIRMADA": raise HTTPException(400, "Ya fue confirmada")
+    
+    r.estado = "CONFIRMADA"
+    r.admin_id = current_user.id
+    r.fecha_confirmacion = datetime.utcnow()
+    db.commit()
+    return {"status": "success", "mensaje": "Recogida confirmada y recibo generado"}
+
+# Static files al final
+app.mount("/", StaticFiles(directory="web", html=True), name="web")

@@ -4,6 +4,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:convert';
 import 'dart:async';
+import 'api_config.dart';
+import 'api_client.dart';
+import 'widgets/photo_preview.dart';
+import 'widgets/confirm_sale_modal.dart';
+
+
 
 void main() => runApp(const MyApp());
 
@@ -42,12 +48,12 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passController = TextEditingController();
   bool _isLoading = false;
 
-  Future<void> _login() async {
+    Future<void> _login() async {
     if (_userController.text.isEmpty || _passController.text.isEmpty) return;
     setState(() => _isLoading = true);
     try {
       final response = await http.post(
-        Uri.parse('http://127.0.0.1:8000/api/v1/login'),
+        Uri.parse(ApiConfig.url('/api/v1/login')),
         body: {"username": _userController.text.trim(), "password": _passController.text.trim()},
       );
       if (response.statusCode == 200) {
@@ -59,11 +65,22 @@ class _LoginScreenState extends State<LoginScreen> {
         if (data['ubicacion_id'] != null) await prefs.setInt('ubicacion_id', data['ubicacion_id']);
         if (!mounted) return;
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const MainMenuScreen()));
-      } else { throw Exception('Usuario o contraseña incorrectos'); }
+      } else {
+        throw Exception('Usuario o contraseña incorrectos');
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red));
-    } finally { if (mounted) setState(() => _isLoading = false); }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+    @override
+  void dispose() {
+    _userController.dispose();
+    _passController.dispose();
+    super.dispose();
   }
 
   @override
@@ -97,7 +114,7 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 // ==========================================
-// PANTALLA PRINCIPAL (DASHBOARD CON MENÚ)
+// PANTALLA PRINCIPAL (DASHBOARD)
 // ==========================================
 class MainMenuScreen extends StatefulWidget {
   const MainMenuScreen({super.key});
@@ -109,6 +126,7 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
   String _rol = '';
   String _nombre = '';
   bool _isLoading = true;
+  Map<String, dynamic>? _stats;
 
   @override
   void initState() {
@@ -118,11 +136,16 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
 
   Future<void> _cargarDatos() async {
     final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _rol = prefs.getString('rol') ?? 'OPERARIO';
-      _nombre = prefs.getString('nombre') ?? 'Usuario';
-      _isLoading = false;
-    });
+    _rol = prefs.getString('rol') ?? 'OPERARIO';
+    _nombre = prefs.getString('nombre') ?? 'Usuario';
+    setState(() => _isLoading = false);
+
+    if (_rol == 'ADMIN') {
+      try {
+        final s = await Api.get('/api/v1/dashboard/resumen');
+        if (mounted) setState(() => _stats = s as Map<String, dynamic>);
+      } catch (_) {}
+    }
   }
 
   Future<void> _logout() async {
@@ -132,22 +155,17 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const LoginScreen()));
   }
 
-  // Genera las tarjetas del menú según el rol
   List<Widget> _buildMenuItems() {
     List<Widget> items = [];
-
-    // Todos ven Movimientos y Tablero
     items.add(_menuCard('Registrar Movimiento', Icons.swap_horiz, Colors.orange, const MovimientoScreen()));
     items.add(_menuCard('Tablero de Inventario', Icons.dashboard, Colors.blue, const InventarioTableroScreen()));
 
-    // Solo Admin ve Ventas, Clientes, Finanzas y Ajustes
     if (_rol == 'ADMIN') {
       items.add(_menuCard('Historial Ventas', Icons.receipt_long, Colors.green, const HistorialVentasScreen()));
       items.add(_menuCard('Clientes', Icons.people, Colors.purple, const ClientesScreen()));
       items.add(_menuCard('Finanzas', Icons.account_balance_wallet, Colors.teal, const FinanzasScreen()));
       items.add(_menuCard('Ajustes', Icons.settings, Colors.blueGrey, const AjustesScreen()));
     }
-
     return items;
   }
 
@@ -157,29 +175,42 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => screen)),
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => screen)).then((_) => _cargarDatos()), // Recarga stats al volver
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            gradient: LinearGradient(
-              colors: [color.withValues(alpha: 0.8), color],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
+            gradient: LinearGradient(colors: [color.withValues(alpha: 0.8), color], begin: Alignment.topLeft, end: Alignment.bottomRight),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 40, color: Colors.white), // Icono un poco más pequeño
+              Icon(icon, size: 40, color: Colors.white),
               const SizedBox(height: 12),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold), // Letra un poco más pequeña
-              ),
+              Text(title, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statCard(String label, String value, Color color) {
+    return Expanded(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
+        ),
+        child: Column(
+          children: [
+            Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color), overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 2),
+            Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+          ],
         ),
       ),
     );
@@ -188,11 +219,7 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-
-    // Si es mensajero, lo mandamos directo a su pantalla sin menú
-    if (_rol == 'MENSAJERO') {
-      return const MensajeroScreen();
-    }
+    if (_rol == 'MENSAJERO') return const MensajeroScreen();
 
     final menuItems = _buildMenuItems();
 
@@ -212,17 +239,28 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
           children: [
             Text('Hola, $_nombre', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
             Text('¿Qué deseas hacer hoy?', style: TextStyle(fontSize: 16, color: Colors.grey.shade600)),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
+
+            // MINI DASHBOARD (Solo Admin)
+            if (_rol == 'ADMIN' && _stats != null) ...[
+              Row(
+                children: [
+                  _statCard('Ventas hoy', '\$${(_stats!['ventas_hoy'] as num).toStringAsFixed(0)}', Colors.green),
+                  _statCard('En calle', '${_stats!['cilindros_en_calle']}', Colors.orange),
+                  _statCard('Con deuda', '${_stats!['clientes_con_deuda']}', Colors.red),
+                ],
+              ),
+              const SizedBox(height: 24),
+            ],
             
-            // AQUÍ ESTÁ LA MAGIA: GridView responsivo
             GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 220, // Evita que las tarjetas sean gigantes
+                maxCrossAxisExtent: 220,
                 crossAxisSpacing: 16,
                 mainAxisSpacing: 16,
-                childAspectRatio: 1.1, // Ajusta la proporción alto/ancho
+                childAspectRatio: 1.1,
               ),
               itemCount: menuItems.length,
               itemBuilder: (context, index) {
@@ -276,13 +314,15 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
   final _precioController = TextEditingController(text: "50000");
   XFile? _fotoComprobante;
   XFile? _fotoEntrega;
-  final ImagePicker _picker = ImagePicker();
+
 
   Future<void> _cargarMensajeros() async {
     try {
-      final mensRes = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/usuarios/mensajeros'), headers: {"Authorization": "Bearer $_token"});
-      if (mensRes.statusCode == 200) setState(() => _mensajeros = jsonDecode(mensRes.body));
-    } catch (e) { debugPrint('Error mensajeros: $e'); }
+      final res = await Api.get('/api/v1/usuarios/mensajeros');
+      setState(() => _mensajeros = res as List<dynamic>);
+    } catch (e) { 
+      debugPrint('Error mensajeros: $e'); 
+    }
   }
 
   @override
@@ -292,52 +332,58 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     _precioController.addListener(() => setState(() {}));
   }
 
-  Future<void> _initData() async {
+   Future<void> _initData() async {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString('token') ?? '';
-
     try {
-      final cliRes = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/clientes'), headers: {"Authorization": "Bearer $_token"});
-      if (cliRes.statusCode == 200) _clientes = jsonDecode(cliRes.body);
-    } catch (e) { debugPrint('Error clientes: $e'); }
-
-    await _cargarMensajeros(); 
+      _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
+    } catch (e) { 
+      debugPrint('Error clientes: $e'); 
+    }
+    await _cargarMensajeros();
     await _cargarUbicaciones();
   }
 
   Future<void> _cargarUbicaciones() async {
     try {
-      final response = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/ubicaciones'), headers: {"Authorization": "Bearer $_token"});
-      if (response.statusCode == 200) {
-        setState(() {
-          _ubicaciones = jsonDecode(response.body);
-          if (_ubicaciones.isNotEmpty) {
-            _ubicacionOrigenId = _ubicaciones[0]['id'];
-            if (_ubicaciones.length > 1) _ubicacionDestinoId = _ubicaciones[1]['id'];
-          }
-        });
-        await _cargarInventario();
-      }
-    } catch (e) { debugPrint('Error ubicaciones: $e'); }
+      final res = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      setState(() {
+        _ubicaciones = res;
+        if (_ubicaciones.isNotEmpty) {
+          _ubicacionOrigenId = _ubicaciones[0]['id'];
+          if (_ubicaciones.length > 1) _ubicacionDestinoId = _ubicaciones[1]['id'];
+        }
+      });
+      await _cargarInventario();
+    } catch (e) { 
+      debugPrint('Error ubicaciones: $e'); 
+    }
   }
 
   Future<void> _cargarInventario() async {
     if (_ubicacionOrigenId == null) return;
     setState(() => _isLoading = true);
     try {
-      final response = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/inventario/$_ubicacionOrigenId'), headers: {"Authorization": "Bearer $_token"});
-      if (response.statusCode == 200) {
-        setState(() {
-          _inventario = jsonDecode(response.body);
-          _marcaEntrega = null; _pipetaEntregaId = null; _cantidadEntrega = 1;
-          _marcaRecibe = null; _pipetaRecibeId = null; _cantidadRecibe = 1;
-        });
-      }
-    } catch (e) { debugPrint('Error inventario: $e'); } finally { setState(() => _isLoading = false); }
+      _inventario = await Api.get('/api/v1/inventario/$_ubicacionOrigenId') as List<dynamic>;
+      setState(() {
+        _marcaEntrega = null; _pipetaEntregaId = null; _cantidadEntrega = 1;
+        _marcaRecibe = null; _pipetaRecibeId = null; _cantidadRecibe = 1;
+      });
+    } catch (e) { 
+      debugPrint('Error inventario: $e'); 
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
-  Future<void> _seleccionarFoto(String tipo) async {
-    final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
+  @override
+  void dispose() {
+    _precioController.dispose();
+    super.dispose();
+  }
+
+    Future<void> _seleccionarFoto(String tipo) async {
+    final image = await pickImageWithChoice(context);
     if (image != null) {
       setState(() {
         if (tipo == 'comprobante') { _fotoComprobante = image; } else { _fotoEntrega = image; }
@@ -497,13 +543,32 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
       return;
     }
 
+    // --- NUEVO: MODAL DE CONFIRMACIÓN ---
+    if (_tipoMovimiento == "CLIENTE") {
+      final pipetaObj = _inventario.firstWhere(
+        (e) => e['tipo_pipeta_id'] == _pipetaEntregaId,
+        orElse: () => {'codigo': 'N/A'},
+      );
+      final ok = await confirmarVenta(
+        context,
+        cliente: _clienteSeleccionado!['nombre'],
+        cantidad: _cantidadEntrega,
+        pipeta: pipetaObj['codigo'].toString(),
+        total: _totalVenta,
+        tipoPago: _tipoPago,
+      );
+      if (!ok) return; 
+    }
+    // ------------------------------------
+
+
     setState(() { _isLoading = true; });
 
     try {
       http.Response response;
 
       if (_tipoMovimiento == "CLIENTE") {
-        var request = http.MultipartRequest('POST', Uri.parse('http://127.0.0.1:8000/api/v1/movimientos/cliente'));
+        var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/movimientos/cliente')));
         request.headers['Authorization'] = 'Bearer $_token';
         request.fields['ubicacion_origen_id'] = _ubicacionOrigenId.toString();
         request.fields['cliente_id'] = _clienteSeleccionado!['id'].toString();
@@ -540,7 +605,7 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
         }
 
         response = await http.post(
-          Uri.parse('http://127.0.0.1:8000/api/v1/movimientos/traslado'),
+          Uri.parse(ApiConfig.url('/api/v1/movimientos/traslado')),
           headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
           body: jsonEncode({
             "ubicacion_origen_id": _ubicacionOrigenId,
@@ -858,24 +923,12 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                     ),
                     const SizedBox(height: 12),
                     Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => _seleccionarFoto('comprobante'),
-                            icon: Icon(_fotoComprobante == null ? Icons.upload_file : Icons.check_circle, color: _fotoComprobante == null ? Colors.grey : Colors.green),
-                            label: Text(_fotoComprobante == null ? 'Comprobante' : 'OK', style: TextStyle(color: _fotoComprobante == null ? Colors.grey : Colors.green)),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => _seleccionarFoto('entrega'),
-                            icon: Icon(_fotoEntrega == null ? Icons.camera_alt : Icons.check_circle, color: _fotoEntrega == null ? Colors.grey : Colors.green),
-                            label: Text(_fotoEntrega == null ? 'Evidencia' : 'OK', style: TextStyle(color: _fotoEntrega == null ? Colors.grey : Colors.green)),
-                          ),
-                        ),
-                      ],
-                    ),
+  children: [
+    Expanded(child: PhotoThumb(file: _fotoComprobante, label: 'Comprobante', onTap: () => _seleccionarFoto('comprobante'))),
+    const SizedBox(width: 8),
+    Expanded(child: PhotoThumb(file: _fotoEntrega, label: 'Evidencia', onTap: () => _seleccionarFoto('entrega'))),
+  ],
+),
                   ],
                   const SizedBox(height: 20),
 
@@ -893,7 +946,7 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
 }
 
 // ==========================================
-// PANTALLA 2: TABLERO
+// PANTALLA 2: TABLERO DE INVENTARIO (CON ALERTAS)
 // ==========================================
 class InventarioTableroScreen extends StatefulWidget {
   const InventarioTableroScreen({super.key});
@@ -904,11 +957,13 @@ class InventarioTableroScreen extends StatefulWidget {
 class _InventarioTableroScreenState extends State<InventarioTableroScreen> {
   List<dynamic> _tablero = [];
   bool _isLoading = false;
-  String _token = '';
   final ScrollController _scrollController = ScrollController();
 
   @override
-  void initState() { super.initState(); _initData(); }
+  void initState() { 
+    super.initState(); 
+    _cargarTablero(); 
+  }
   
   @override
   void dispose() {
@@ -916,18 +971,16 @@ class _InventarioTableroScreenState extends State<InventarioTableroScreen> {
     super.dispose();
   }
 
-  Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-    _cargarTablero();
-  }
-
   Future<void> _cargarTablero() async {
     setState(() => _isLoading = true);
     try {
-      final response = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/tablero'), headers: {"Authorization": "Bearer $_token"});
-      if (response.statusCode == 200) setState(() => _tablero = jsonDecode(response.body));
-    } catch (e) { debugPrint('Error tablero: $e'); } finally { setState(() => _isLoading = false); }
+      final res = await Api.get('/api/v1/tablero');
+      setState(() => _tablero = res as List<dynamic>);
+    } catch (e) { 
+      debugPrint('Error tablero: $e'); 
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
   @override
@@ -948,157 +1001,161 @@ class _InventarioTableroScreenState extends State<InventarioTableroScreen> {
         backgroundColor: Colors.orange, foregroundColor: Colors.white,
         actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarTablero)],
       ),
-      body: _isLoading
+      body: _isLoading && _tablero.isEmpty
           ? const Center(child: CircularProgressIndicator())
-          : _tablero.isEmpty
-              ? const Center(child: Text('No hay ubicaciones registradas'))
-              : Column(
-                  children: [
-                    Container(
-                      margin: const EdgeInsets.all(12),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(colors: [Colors.orange.shade800, Colors.orange.shade500]),
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: [BoxShadow(color: Colors.orange.withValues(alpha: 0.3), blurRadius: 6, offset: const Offset(0, 3))]
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+          : RefreshIndicator(
+              onRefresh: _cargarTablero,
+              child: _tablero.isEmpty
+                  ? const Center(child: Text('No hay ubicaciones registradas'))
+                  : Column(
+                      children: [
+                        Container(
+                          margin: const EdgeInsets.all(12),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(colors: [Colors.orange.shade800, Colors.orange.shade500]),
+                            borderRadius: BorderRadius.circular(12),
+                            boxShadow: [BoxShadow(color: Colors.orange.withValues(alpha: 0.3), blurRadius: 6, offset: const Offset(0, 3))]
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text('TOTAL GLOBAL', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1.2)),
-                              Text('Inventario en todas las sedes', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                              const Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('TOTAL GLOBAL', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1.2)),
+                                  Text('Inventario en todas las sedes', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                                ],
+                              ),
+                              Row(
+                                children: [
+                                  Column(
+                                    children: [
+                                      const Text('LLENOS', style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold)),
+                                      Text('$totalGlobalLlenos', style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+                                    ],
+                                  ),
+                                  const SizedBox(width: 24),
+                                  Column(
+                                    children: [
+                                      const Text('VACÍOS', style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold)),
+                                      Text('$totalGlobalVacios', style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+                                    ],
+                                  ),
+                                ],
+                              )
                             ],
                           ),
-                          Row(
-                            children: [
-                              Column(
-                                children: [
-                                  const Text('LLENOS', style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold)),
-                                  Text('$totalGlobalLlenos', style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                                ],
-                              ),
-                              const SizedBox(width: 24),
-                              Column(
-                                children: [
-                                  const Text('VACÍOS', style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold)),
-                                  Text('$totalGlobalVacios', style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                                ],
-                              ),
-                            ],
-                          )
-                        ],
-                      ),
-                    ),
+                        ),
 
-                    Expanded(
-                      child: Scrollbar(
-                        controller: _scrollController,
-                        thumbVisibility: true,
-                        scrollbarOrientation: ScrollbarOrientation.bottom,
-                        child: ListView.builder(
-                          controller: _scrollController,
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.only(left: 12, right: 12, bottom: 20),
-                          itemCount: _tablero.length,
-                          itemBuilder: (context, index) {
-                            final ubicacion = _tablero[index];
-                            final esBodega = ubicacion['tipo'] == 'BODEGA';
-                            final colorPrincipal = esBodega ? Colors.blue.shade700 : Colors.orange.shade800;
-                            final colorFondo = esBodega ? Colors.blue.shade50 : Colors.orange.shade50;
-                            
-                            int totalLlenosUbi = 0;
-                            int totalVaciosUbi = 0;
-                            Map<String, List<dynamic>> pipetasPorMarca = {};
+                        Expanded(
+                          child: Scrollbar(
+                            controller: _scrollController,
+                            thumbVisibility: true,
+                            scrollbarOrientation: ScrollbarOrientation.bottom,
+                            child: ListView.builder(
+                              controller: _scrollController,
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.only(left: 12, right: 12, bottom: 20),
+                              itemCount: _tablero.length,
+                              itemBuilder: (context, index) {
+                                final ubicacion = _tablero[index];
+                                final esBodega = ubicacion['tipo'] == 'BODEGA';
+                                final colorPrincipal = esBodega ? Colors.blue.shade700 : Colors.orange.shade800;
+                                final colorFondo = esBodega ? Colors.blue.shade50 : Colors.orange.shade50;
+                                
+                                int totalLlenosUbi = 0;
+                                int totalVaciosUbi = 0;
+                                Map<String, List<dynamic>> pipetasPorMarca = {};
 
-                            for (var p in ubicacion['pipetas']) {
-                              totalLlenosUbi += (p['llenos'] as int);
-                              totalVaciosUbi += (p['vacios'] as int);
-                              String marca = p['marca'] ?? 'Otras';
-                              if (!pipetasPorMarca.containsKey(marca)) pipetasPorMarca[marca] = [];
-                              pipetasPorMarca[marca]!.add(p);
-                            }
+                                for (var p in ubicacion['pipetas']) {
+                                  totalLlenosUbi += (p['llenos'] as int);
+                                  totalVaciosUbi += (p['vacios'] as int);
+                                  String marca = p['marca'] ?? 'Otras';
+                                  if (!pipetasPorMarca.containsKey(marca)) pipetasPorMarca[marca] = [];
+                                  pipetasPorMarca[marca]!.add(p);
+                                }
 
-                            return Container(
-                              width: 280,
-                              margin: const EdgeInsets.only(right: 12),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(12), 
-                                border: Border.all(color: colorPrincipal.withValues(alpha: 0.3)),
-                                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 4, offset: const Offset(0, 2))]
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                    decoration: BoxDecoration(color: colorFondo, borderRadius: const BorderRadius.vertical(top: Radius.circular(12))),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                return Container(
+                                  width: 280,
+                                  margin: const EdgeInsets.only(right: 12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12), 
+                                    border: Border.all(color: colorPrincipal.withValues(alpha: 0.3)),
+                                    boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 4, offset: const Offset(0, 2))]
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                        decoration: BoxDecoration(color: colorFondo, borderRadius: const BorderRadius.vertical(top: Radius.circular(12))),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(ubicacion['codigo'], style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: colorPrincipal)),
                                             Row(
+                                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                               children: [
-                                                _badgeTotal('L: $totalLlenosUbi', Colors.green),
-                                                const SizedBox(width: 6),
-                                                _badgeTotal('V: $totalVaciosUbi', Colors.grey.shade700),
+                                                Text(ubicacion['codigo'], style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: colorPrincipal)),
+                                                Row(
+                                                  children: [
+                                                    _badgeTotal('L: $totalLlenosUbi', totalLlenosUbi <= 10 ? Colors.deepOrange : Colors.green),
+                                                    const SizedBox(width: 6),
+                                                    _badgeTotal('V: $totalVaciosUbi', Colors.grey.shade700),
+                                                  ],
+                                                )
                                               ],
-                                            )
+                                            ),
+                                            Text(ubicacion['nombre'], style: const TextStyle(fontSize: 12, color: Colors.black87)),
                                           ],
                                         ),
-                                        Text(ubicacion['nombre'], style: const TextStyle(fontSize: 12, color: Colors.black87)),
-                                      ],
-                                    ),
-                                  ),
-                                  
-                                  Expanded(
-                                    child: pipetasPorMarca.isEmpty
-                                        ? const Center(child: Text('Sin stock', style: TextStyle(color: Colors.grey)))
-                                        : ListView(
-                                            padding: const EdgeInsets.all(12),
-                                            children: pipetasPorMarca.entries.map((entry) {
-                                              return Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(entry.key.toUpperCase(), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: colorPrincipal)),
-                                                  const Divider(),
-                                                  ...entry.value.map((p) => Padding(
-                                                    padding: const EdgeInsets.symmetric(vertical: 4),
-                                                    child: Row(
-                                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                                      children: [
-                                                        Text(p['codigo'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                                        Row(
+                                      ),
+                                      
+                                      Expanded(
+                                        child: pipetasPorMarca.isEmpty
+                                            ? const Center(child: Text('Sin stock', style: TextStyle(color: Colors.grey)))
+                                            : ListView(
+                                                padding: const EdgeInsets.all(12),
+                                                children: pipetasPorMarca.entries.map((entry) {
+                                                  return Column(
+                                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                                    children: [
+                                                      Text(entry.key.toUpperCase(), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: colorPrincipal)),
+                                                      const Divider(),
+                                                      ...entry.value.map((p) => Padding(
+                                                        padding: const EdgeInsets.symmetric(vertical: 4),
+                                                        child: Row(
+                                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                                           children: [
-                                                            _badgeTotal('L: ${p['llenos']}', Colors.green),
-                                                            const SizedBox(width: 6),
-                                                            _badgeTotal('V: ${p['vacios']}', Colors.grey),
+                                                            Text(p['codigo'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                                            Row(
+                                                              children: [
+                                                                // Alerta visual si quedan 5 o menos
+                                                                _badgeTotal('L: ${p['llenos']}', (p['llenos'] as int) <= 5 ? Colors.deepOrange : Colors.green),
+                                                                const SizedBox(width: 6),
+                                                                _badgeTotal('V: ${p['vacios']}', Colors.grey),
+                                                              ],
+                                                            )
                                                           ],
-                                                        )
-                                                      ],
-                                                    ),
-                                                  )),
-                                                  const SizedBox(height: 8),
-                                                ],
-                                              );
-                                            }).toList(),
-                                          ),
+                                                        ),
+                                                      )),
+                                                      const SizedBox(height: 8),
+                                                    ],
+                                                  );
+                                                }).toList(),
+                                              ),
+                                      ),
+                                    ],
                                   ),
-                                ],
-                              ),
-                            );
-                          },
+                                );
+                              },
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+            ),
     );
   }
 
@@ -1123,23 +1180,23 @@ class HistorialVentasScreen extends StatefulWidget {
 class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
   List<dynamic> _ventas = [];
   bool _isLoading = false;
-  String _token = '';
 
   @override
-  void initState() { super.initState(); _initData(); }
-
-  Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-    _cargarVentas();
+  void initState() { 
+    super.initState(); 
+    _cargarVentas(); 
   }
 
   Future<void> _cargarVentas() async {
     setState(() => _isLoading = true);
     try {
-      final response = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/ventas'), headers: {"Authorization": "Bearer $_token"});
-      if (response.statusCode == 200) setState(() => _ventas = jsonDecode(response.body));
-    } catch (e) { debugPrint('Error ventas: $e'); } finally { setState(() => _isLoading = false); }
+      final res = await Api.get('/api/v1/ventas');
+      setState(() => _ventas = res as List<dynamic>);
+    } catch (e) { 
+      debugPrint('Error ventas: $e'); 
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
   void _mostrarFoto(String? url, String titulo) {
@@ -1154,11 +1211,85 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             AppBar(title: Text(titulo), backgroundColor: Colors.orange, foregroundColor: Colors.white, automaticallyImplyLeading: false, actions: [IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))]),
-            Image.network('http://127.0.0.1:8000$url', fit: BoxFit.contain, errorBuilder: (_, _, _) => const Padding(padding: EdgeInsets.all(20), child: Text('Error al cargar la imagen'))),
+            Image.network(ApiConfig.image(url), fit: BoxFit.contain, errorBuilder: (_, _, _) => const Padding(padding: EdgeInsets.all(20), child: Text('Error al cargar la imagen'))),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _anularVenta(int ventaId) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿Anular Venta?'),
+        content: const Text('Esta acción devolverá el inventario a la bodega y cancelará la deuda si era a crédito.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true), 
+            child: const Text('Sí, Anular', style: TextStyle(color: Colors.white))
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      await Api.post('/api/v1/ventas/$ventaId/anular', {});
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Venta anulada con éxito'), backgroundColor: Colors.green));
+      _cargarVentas();
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    }
+  }
+
+  Future<void> _reasignarVenta(int ventaId) async {
+    // 1. Buscar mensajeros disponibles
+    List<dynamic> mensajeros = [];
+    try {
+      final res = await Api.get('/api/v1/usuarios/mensajeros');
+      mensajeros = (res as List<dynamic>).where((m) => m['estado'] == 'DISPONIBLE').toList();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error al buscar mensajeros: $e'), backgroundColor: Colors.red));
+      return;
+    }
+
+    if (mensajeros.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay mensajeros disponibles en este momento'), backgroundColor: Colors.orange));
+      return;
+    }
+
+    // 2. Mostrar modal para elegir
+    int? selectedId = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reasignar Pedido'),
+        content: DropdownButtonFormField<int>(
+          decoration: const InputDecoration(labelText: 'Selecciona un mensajero'),
+          items: mensajeros.map((m) => DropdownMenuItem<int>(
+            value: m['id'], 
+            child: Text(m['username']),
+          )).toList(),
+          onChanged: (v) => Navigator.pop(ctx, v),
+        ),
+      ),
+    );
+
+    if (selectedId == null) return;
+
+    // 3. Enviar al backend
+    try {
+      await Api.post('/api/v1/ventas/$ventaId/reasignar', {"mensajero_id": selectedId});
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Venta reasignada con éxito'), backgroundColor: Colors.green));
+      _cargarVentas();
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    }
   }
 
   Widget _buildListaVentas(String filtroEstado) {
@@ -1183,97 +1314,111 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
       );
     }
 
-    return ListView.builder(
-      padding: const EdgeInsets.all(10),
-      itemCount: ventasFiltradas.length,
-      itemBuilder: (context, index) {
-        final v = ventasFiltradas[index];
-        final estado = v['estado_entrega'] ?? 'PENDIENTE';
-        final esCredito = v['tipo_pago'] == 'CREDITO';
-        final esCilindro = v['es_venta_cilindro'] == true;
+    return RefreshIndicator(
+      onRefresh: _cargarVentas,
+      child: ListView.builder(
+        padding: const EdgeInsets.all(10),
+        itemCount: ventasFiltradas.length,
+        itemBuilder: (context, index) {
+          final v = ventasFiltradas[index];
+          final estado = v['estado_entrega'] ?? 'PENDIENTE';
+          final esCredito = v['tipo_pago'] == 'CREDITO';
+          final esCilindro = v['es_venta_cilindro'] == true;
 
-        Color borderColor = Colors.grey.shade300;
-        Color badgeColor = Colors.grey;
-        String badgeText = 'EN RUTA';
-        IconData badgeIcon = Icons.local_shipping;
+          Color borderColor = Colors.grey.shade300;
+          Color badgeColor = Colors.grey;
+          String badgeText = 'EN RUTA';
+          IconData badgeIcon = Icons.local_shipping;
 
-        if (estado == 'ENTREGADO') {
-          borderColor = Colors.green.shade400;
-          badgeColor = Colors.green;
-          badgeText = 'ENTREGADO';
-          badgeIcon = Icons.check_circle;
-        } else if (estado == 'NOVEDAD') {
-          borderColor = Colors.red.shade400;
-          badgeColor = Colors.red;
-          badgeText = 'NOVEDAD';
-          badgeIcon = Icons.warning_amber_rounded;
-        }
+          if (estado == 'ENTREGADO') {
+            borderColor = Colors.green.shade400;
+            badgeColor = Colors.green;
+            badgeText = 'ENTREGADO';
+            badgeIcon = Icons.check_circle;
+          } else if (estado == 'NOVEDAD') {
+            borderColor = Colors.red.shade400;
+            badgeColor = Colors.red;
+            badgeText = 'NOVEDAD';
+            badgeIcon = Icons.warning_amber_rounded;
+          } else if (estado == 'ANULADA') {
+            borderColor = Colors.grey;
+            badgeColor = Colors.grey;
+            badgeText = 'ANULADA';
+            badgeIcon = Icons.cancel;
+          }
 
-        return Card(
-          elevation: 2,
-          margin: const EdgeInsets.only(bottom: 10),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: BorderSide(color: borderColor, width: 1.5), // Borde de color según estado
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(badgeIcon, size: 16, color: badgeColor),
-                        const SizedBox(width: 4),
-                        Text(badgeText, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: badgeColor)),
-                        const SizedBox(width: 8),
-                        Text(v['fecha'], style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                      ],
-                    ),
-                    Text('\$${v['total'].toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: esCredito ? Colors.red : Colors.green)),
-                  ],
-                ),
-                const Divider(),
-                Text(v['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    const Icon(Icons.propane_tank, size: 16, color: Colors.grey),
-                    const SizedBox(width: 4),
-                    Text('${v['pipeta']} x ${v['cantidad']}', style: const TextStyle(fontWeight: FontWeight.w500)),
-                    const SizedBox(width: 16),
-                    const Icon(Icons.delivery_dining, size: 16, color: Colors.grey),
-                    const SizedBox(width: 4),
-                    Text(v['mensajero'], style: const TextStyle(color: Colors.grey)),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Chip(label: Text(v['tipo_pago'], style: const TextStyle(fontSize: 10)), backgroundColor: esCredito ? Colors.red.shade100 : Colors.green.shade100),
-                    if (esCilindro) Chip(label: const Text('Cilindro Nuevo', style: TextStyle(fontSize: 10)), backgroundColor: Colors.orange.shade100),
-                    const Spacer(),
-                    
-                    // BOTONES DE FOTOS
-                    if (v['foto_comprobante'] != null)
-                      IconButton(icon: const Icon(Icons.receipt, color: Colors.blue), onPressed: () => _mostrarFoto(v['foto_comprobante'], 'Comprobante'), tooltip: 'Ver Comprobante'),
-                    
-                    if (v['foto_entrega'] != null)
-                      IconButton(icon: const Icon(Icons.camera_alt, color: Colors.green), onPressed: () => _mostrarFoto(v['foto_entrega'], 'Evidencia de Entrega'), tooltip: 'Ver Evidencia'),
-                    
-                    // BOTÓN NUEVO DE NOVEDAD
-                    if (estado == 'NOVEDAD' && v['foto_novedad'] != null)
-                      IconButton(icon: const Icon(Icons.report_problem, color: Colors.red), onPressed: () => _mostrarFoto(v['foto_novedad'], 'Motivo de Novedad'), tooltip: 'Ver Novedad'),
-                  ],
-                )
-              ],
+          return Card(
+            elevation: 2,
+            margin: const EdgeInsets.only(bottom: 10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: BorderSide(color: borderColor, width: 1.5),
             ),
-          ),
-        );
-      },
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(badgeIcon, size: 16, color: badgeColor),
+                          const SizedBox(width: 4),
+                          Text(badgeText, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: badgeColor)),
+                          const SizedBox(width: 8),
+                          Text(v['fecha'], style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                        ],
+                      ),
+                      Text('\$${v['total'].toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: esCredito ? Colors.red : Colors.green)),
+                    ],
+                  ),
+                  const Divider(),
+                  Text(v['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      const Icon(Icons.propane_tank, size: 16, color: Colors.grey),
+                      const SizedBox(width: 4),
+                      Text('${v['pipeta']} x ${v['cantidad']}', style: const TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(width: 16),
+                      const Icon(Icons.delivery_dining, size: 16, color: Colors.grey),
+                      const SizedBox(width: 4),
+                      Text(v['mensajero'], style: const TextStyle(color: Colors.grey)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Chip(label: Text(v['tipo_pago'], style: const TextStyle(fontSize: 10)), backgroundColor: esCredito ? Colors.red.shade100 : Colors.green.shade100),
+                      if (esCilindro) Chip(label: const Text('Cilindro Nuevo', style: TextStyle(fontSize: 10)), backgroundColor: Colors.orange.shade100),
+                      const Spacer(),
+                      
+                      // BOTONES DE ACCIÓN (Admin)
+                      if (estado == 'PENDIENTE' || estado == 'NOVEDAD')
+                        IconButton(icon: const Icon(Icons.cancel, color: Colors.red), onPressed: () => _anularVenta(v['id']), tooltip: 'Anular Venta'),
+                        
+                      if (estado == 'NOVEDAD')
+                        IconButton(icon: const Icon(Icons.person_add, color: Colors.orange), onPressed: () => _reasignarVenta(v['id']), tooltip: 'Reasignar Mensajero'),
+
+                      // BOTONES DE FOTOS
+                      if (v['foto_comprobante'] != null)
+                        IconButton(icon: const Icon(Icons.receipt, color: Colors.blue), onPressed: () => _mostrarFoto(v['foto_comprobante'], 'Comprobante'), tooltip: 'Ver Comprobante'),
+                      
+                      if (v['foto_entrega'] != null)
+                        IconButton(icon: const Icon(Icons.camera_alt, color: Colors.green), onPressed: () => _mostrarFoto(v['foto_entrega'], 'Evidencia de Entrega'), tooltip: 'Ver Evidencia'),
+                      
+                      if (estado == 'NOVEDAD' && v['foto_novedad'] != null)
+                        IconButton(icon: const Icon(Icons.report_problem, color: Colors.red), onPressed: () => _mostrarFoto(v['foto_novedad'], 'Motivo de Novedad'), tooltip: 'Ver Novedad'),
+                    ],
+                  )
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1324,23 +1469,23 @@ class ClientesScreen extends StatefulWidget {
 class _ClientesScreenState extends State<ClientesScreen> {
   List<dynamic> _clientes = [];
   bool _isLoading = false;
-  String _token = '';
 
   @override
-  void initState() { super.initState(); _initData(); }
-
-  Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-    _cargarClientes();
+  void initState() { 
+    super.initState(); 
+    _cargarClientes(); 
   }
 
   Future<void> _cargarClientes() async {
     setState(() => _isLoading = true);
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/clientes'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) setState(() => _clientes = jsonDecode(res.body));
-    } catch (e) { debugPrint(e.toString()); } finally { setState(() => _isLoading = false); }
+      _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
+      setState(() {});
+    } catch (e) { 
+      debugPrint(e.toString()); 
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
   void _mostrarDialogoCliente({dynamic cliente}) {
@@ -1371,19 +1516,25 @@ class _ClientesScreenState extends State<ClientesScreen> {
                 if (nomController.text.isEmpty) return;
                 setDialogState(() => isSaving = true);
                 try {
-                  final body = jsonEncode({"nombre": nomController.text.trim(), "telefono": telController.text.trim(), "direccion": dirController.text.trim()});
-                  http.Response res;
+                  final body = {
+                    "nombre": nomController.text.trim(),
+                    "telefono": telController.text.trim(),
+                    "direccion": dirController.text.trim()
+                  };
+                  
                   if (cliente == null) {
-                    res = await http.post(Uri.parse('http://127.0.0.1:8000/api/v1/clientes'), headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"}, body: body);
+                    await Api.post('/api/v1/clientes', body);
                   } else {
-                    res = await http.put(Uri.parse('http://127.0.0.1:8000/api/v1/clientes/${cliente['id']}'), headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"}, body: body);
+                    await Api.put('/api/v1/clientes/${cliente['id']}', body);
                   }
-                  if (res.statusCode == 200) {
-                    if (!mounted) return;
-                    Navigator.pop(context);
-                    _cargarClientes();
-                  }
-                } catch (e) { debugPrint(e.toString()); }
+                  
+                  if (!mounted) return;
+                  Navigator.pop(context);
+                  _cargarClientes();
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
               },
               child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
             )
@@ -1406,8 +1557,12 @@ class _ClientesScreenState extends State<ClientesScreen> {
       ),
     );
     if (confirm == true) {
-      await http.delete(Uri.parse('http://127.0.0.1:8000/api/v1/clientes/$id'), headers: {"Authorization": "Bearer $_token"});
-      _cargarClientes();
+      try {
+        await Api.delete('/api/v1/clientes/$id');
+        _cargarClientes();
+      } catch (e) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+      }
     }
   }
 
@@ -1442,18 +1597,15 @@ class _ClientesScreenState extends State<ClientesScreen> {
                 
                 setDialogState(() => isSaving = true);
                 try {
-                  final res = await http.post(
-                    Uri.parse('http://127.0.0.1:8000/api/v1/clientes/${cliente['id']}/abono'),
-                    headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
-                    body: jsonEncode({"monto": monto}),
-                  );
-                  if (res.statusCode == 200) {
-                    if (!mounted) return;
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Abono registrado con éxito'), backgroundColor: Colors.green));
-                    _cargarClientes();
-                  }
-                } catch (e) { debugPrint(e.toString()); }
+                  await Api.post('/api/v1/clientes/${cliente['id']}/abono', {"monto": monto});
+                  if (!mounted) return;
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Abono registrado con éxito'), backgroundColor: Colors.green));
+                  _cargarClientes();
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
               },
               child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Abonar'),
             )
@@ -1514,6 +1666,9 @@ class _ClientesScreenState extends State<ClientesScreen> {
 // ==========================================
 // PANTALLA 5: AJUSTES (USUARIOS Y LIQUIDACIÓN)
 // ==========================================
+// ==========================================
+// PANTALLA 5: AJUSTES
+// ==========================================
 class AjustesScreen extends StatefulWidget {
   const AjustesScreen({super.key});
   @override
@@ -1521,22 +1676,11 @@ class AjustesScreen extends StatefulWidget {
 }
 
 class _AjustesScreenState extends State<AjustesScreen> {
-  final bool _isLoading = false;
-  String _token = '';
-
-  @override
-  void initState() { super.initState(); _initData(); }
-
-  Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Ajustes del Sistema'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
-      body: _isLoading ? const Center(child: CircularProgressIndicator()) : ListView(
+      body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           ElevatedButton.icon(
@@ -1561,6 +1705,14 @@ class _AjustesScreenState extends State<AjustesScreen> {
             label: const Text('Gestionar Usuarios y Mensajeros'),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.purple, foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 50)),
           ),
+          const SizedBox(height: 16),
+
+          ElevatedButton.icon(
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const LiquidacionScreen())),
+            icon: const Icon(Icons.calculate),
+            label: const Text('Liquidación Diaria de Mensajeros'),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 50)),
+          ),
           const SizedBox(height: 24),
 
           const Text('Configuración de Inventario', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.grey)),
@@ -1571,7 +1723,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
             child: ExpansionTile(
               leading: const Icon(Icons.warehouse, color: Colors.orange),
               title: const Text('Crear Bodega / Módulo', style: TextStyle(fontWeight: FontWeight.bold)),
-              children: [ _FormularioUbicacion(token: _token) ],
+              children: [ _FormularioUbicacion() ],
             ),
           ),
           const SizedBox(height: 12),
@@ -1581,7 +1733,7 @@ class _AjustesScreenState extends State<AjustesScreen> {
             child: ExpansionTile(
               leading: const Icon(Icons.propane_tank, color: Colors.orange),
               title: const Text('Crear Tipo de Pipeta', style: TextStyle(fontWeight: FontWeight.bold)),
-              children: [ _FormularioPipeta(token: _token) ],
+              children: [ _FormularioPipeta() ],
             ),
           ),
         ],
@@ -1590,10 +1742,8 @@ class _AjustesScreenState extends State<AjustesScreen> {
   }
 }
 
-// --- WIDGETS DE APOYO PARA AJUSTES ---
 class _FormularioUbicacion extends StatefulWidget {
-  final String token;
-  const _FormularioUbicacion({required this.token});
+  const _FormularioUbicacion();
   @override
   State<_FormularioUbicacion> createState() => _FormularioUbicacionState();
 }
@@ -1604,16 +1754,29 @@ class _FormularioUbicacionState extends State<_FormularioUbicacion> {
   final _respController = TextEditingController();
   String _tipo = "MODULO";
 
+  @override
+  void dispose() {
+    _codController.dispose();
+    _nomController.dispose();
+    _respController.dispose();
+    super.dispose();
+  }
+
   Future<void> _guardar() async {
     if (_codController.text.isEmpty) return;
     try {
-      await http.post(Uri.parse('http://127.0.0.1:8000/api/v1/ubicaciones'),
-        headers: {"Content-Type": "application/json", "Authorization": "Bearer ${widget.token}"},
-        body: jsonEncode({"codigo": _codController.text.trim(), "nombre": _nomController.text.trim(), "tipo": _tipo, "responsable": _respController.text.trim()}));
+      await Api.post('/api/v1/ubicaciones', {
+        "codigo": _codController.text.trim(), 
+        "nombre": _nomController.text.trim(), 
+        "tipo": _tipo, 
+        "responsable": _respController.text.trim()
+      });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ubicación creada'), backgroundColor: Colors.green));
       _codController.clear(); _nomController.clear(); _respController.clear();
-    } catch (e) { debugPrint(e.toString()); }
+    } catch (e) { 
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    }
   }
 
   @override
@@ -1638,8 +1801,7 @@ class _FormularioUbicacionState extends State<_FormularioUbicacion> {
 }
 
 class _FormularioPipeta extends StatefulWidget {
-  final String token;
-  const _FormularioPipeta({required this.token});
+  const _FormularioPipeta();
   @override
   State<_FormularioPipeta> createState() => _FormularioPipetaState();
 }
@@ -1648,16 +1810,26 @@ class _FormularioPipetaState extends State<_FormularioPipeta> {
   final _codController = TextEditingController();
   final _nomController = TextEditingController();
 
+  @override
+  void dispose() {
+    _codController.dispose();
+    _nomController.dispose();
+    super.dispose();
+  }
+
   Future<void> _guardar() async {
     if (_codController.text.isEmpty) return;
     try {
-      await http.post(Uri.parse('http://127.0.0.1:8000/api/v1/tipos-pipeta'),
-        headers: {"Content-Type": "application/json", "Authorization": "Bearer ${widget.token}"},
-        body: jsonEncode({"codigo": _codController.text.trim(), "nombre": _nomController.text.trim()}));
+      await Api.post('/api/v1/tipos-pipeta', {
+        "codigo": _codController.text.trim(), 
+        "nombre": _nomController.text.trim()
+      });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pipeta creada'), backgroundColor: Colors.green));
       _codController.clear(); _nomController.clear();
-    } catch (e) { debugPrint(e.toString()); }
+    } catch (e) { 
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    }
   }
 
   @override
@@ -1693,17 +1865,24 @@ class _CrearUsuarioScreenState extends State<CrearUsuarioScreen> {
   int? _ubicacionId;
   List<dynamic> _ubicaciones = [];
   bool _isLoading = false;
-  String _token = '';
 
   @override
-  void initState() { super.initState(); _initData(); }
+  void initState() { 
+    super.initState(); 
+    _initData(); 
+  }
+
+  @override
+  void dispose() {
+    _userController.dispose();
+    _passController.dispose();
+    super.dispose();
+  }
 
   Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/ubicaciones'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) setState(() => _ubicaciones = jsonDecode(res.body));
+      _ubicaciones = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      setState(() {});
     } catch (e) { debugPrint(e.toString()); }
   }
 
@@ -1711,21 +1890,20 @@ class _CrearUsuarioScreenState extends State<CrearUsuarioScreen> {
     if (_userController.text.isEmpty || _passController.text.isEmpty) return;
     setState(() => _isLoading = true);
     try {
-      final res = await http.post(
-        Uri.parse('http://127.0.0.1:8000/api/v1/usuarios'),
-        headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
-        body: jsonEncode({"username": _userController.text.trim(), "password": _passController.text.trim(), "rol": _rol, "ubicacion_id": _ubicacionId}),
-      );
-      if (res.statusCode == 200) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Usuario creado exitosamente'), backgroundColor: Colors.green));
-        _userController.clear(); _passController.clear();
-      } else {
-        final body = jsonDecode(res.body);
-        throw Exception(body['detail']);
-      }
+      await Api.post('/api/v1/usuarios', {
+        "username": _userController.text.trim(), 
+        "password": _passController.text.trim(), 
+        "rol": _rol, 
+        "ubicacion_id": _ubicacionId
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Usuario creado exitosamente'), backgroundColor: Colors.green));
+      _userController.clear(); _passController.clear();
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red));
-    } finally { setState(() => _isLoading = false); }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
   @override
@@ -1784,17 +1962,17 @@ class _LiquidacionScreenState extends State<LiquidacionScreen> {
   int? _mensajeroSeleccionadoId;
   Map<String, dynamic>? _resultado;
   bool _isLoading = false;
-  String _token = '';
 
   @override
-  void initState() { super.initState(); _initData(); }
+  void initState() { 
+    super.initState(); 
+    _initData(); 
+  }
 
   Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/usuarios/mensajeros'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) setState(() => _mensajeros = jsonDecode(res.body));
+      _mensajeros = await Api.get('/api/v1/usuarios/mensajeros') as List<dynamic>;
+      setState(() {});
     } catch (e) { debugPrint(e.toString()); }
   }
 
@@ -1802,11 +1980,14 @@ class _LiquidacionScreenState extends State<LiquidacionScreen> {
     if (_mensajeroSeleccionadoId == null) return;
     setState(() { _isLoading = true; _resultado = null; });
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/liquidacion/$_mensajeroSeleccionadoId'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) {
-        setState(() => _resultado = jsonDecode(res.body));
-      }
-    } catch (e) { debugPrint(e.toString()); } finally { setState(() => _isLoading = false); }
+      _resultado = await Api.get('/api/v1/liquidacion/$_mensajeroSeleccionadoId') as Map<String, dynamic>;
+      setState(() {});
+    } catch (e) { 
+      debugPrint(e.toString()); 
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
   @override
@@ -1847,26 +2028,16 @@ class _LiquidacionScreenState extends State<LiquidacionScreen> {
                       const Text('RESUMEN DEL DÍA', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.orange)),
                       const Divider(),
                       _buildFilaResumen('Ventas realizadas:', '${_resultado!['total_ventas']}'),
-                      _buildFilaResumen('Recaudo Efectivo:', '\$${_resultado!['efectivo'].toStringAsFixed(0)}', color: Colors.green),
+                      _buildFilaResumen('Efectivo:', '\$${_resultado!['efectivo'].toStringAsFixed(0)}'),
                       _buildFilaResumen('Transferencias:', '\$${_resultado!['transferencia'].toStringAsFixed(0)}'),
-                      _buildFilaResumen('Ventas a Crédito:', '\$${_resultado!['credito'].toStringAsFixed(0)}', color: Colors.red),
+                      _buildFilaResumen('Créditos:', '\$${_resultado!['credito'].toStringAsFixed(0)}'),
+                      _buildFilaResumen('Gastos:', '-\$${_resultado!['gastos'].toStringAsFixed(0)}'),
                       const Divider(),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(color: Colors.orange.shade800, borderRadius: BorderRadius.circular(8)),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('TOTAL A ENTREGAR:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                            Text('\$${_resultado!['total_a_liquidar'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 20)),
-                          ],
-                        ),
-                      )
+                      _buildFilaResumen('TOTAL A ENTREGAR:', '\$${_resultado!['total_a_liquidar'].toStringAsFixed(0)}', isBold: true),
                     ],
                   ),
                 ),
-              )
+              ),
             ]
           ],
         ),
@@ -1874,14 +2045,14 @@ class _LiquidacionScreenState extends State<LiquidacionScreen> {
     );
   }
 
-  Widget _buildFilaResumen(String label, String value, {Color? color}) {
+  Widget _buildFilaResumen(String titulo, String valor, {bool isBold = false}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(fontSize: 14)),
-          Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: color ?? Colors.black87)),
+          Text(titulo, style: TextStyle(fontWeight: isBold ? FontWeight.bold : FontWeight.normal)),
+          Text(valor, style: TextStyle(fontWeight: isBold ? FontWeight.bold : FontWeight.normal, color: isBold ? Colors.blue.shade900 : Colors.black)),
         ],
       ),
     );
@@ -1902,95 +2073,137 @@ class _CargaInicialScreenState extends State<CargaInicialScreen> {
   List<dynamic> _pipetas = [];
   int? _ubicacionSeleccionadaId;
   int? _pipetaSeleccionadaId;
+  bool _isLoading = false;
+  
   final _llenosController = TextEditingController();
   final _vaciosController = TextEditingController();
-  bool _isLoading = false;
-  String _token = '';
 
   @override
-  void initState() { super.initState(); _initData(); }
+  void initState() { 
+    super.initState(); 
+    _initData(); 
+  }
+
+  @override
+  void dispose() {
+    _llenosController.dispose();
+    _vaciosController.dispose();
+    super.dispose();
+  }
 
   Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
+    setState(() => _isLoading = true);
     try {
-      final ubiRes = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/ubicaciones'), headers: {"Authorization": "Bearer $_token"});
-      final pipRes = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/tipos-pipeta'), headers: {"Authorization": "Bearer $_token"});
+      final ubis = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      final pips = await Api.get('/api/v1/tipos-pipeta') as List<dynamic>;
+      
       setState(() {
-        _ubicaciones = jsonDecode(ubiRes.body);
-        _pipetas = jsonDecode(pipRes.body);
+        _ubicaciones = ubis;
+        _pipetas = pips;
         if (_ubicaciones.isNotEmpty) _ubicacionSeleccionadaId = _ubicaciones[0]['id'];
         if (_pipetas.isNotEmpty) _pipetaSeleccionadaId = _pipetas[0]['id'];
       });
-    } catch (e) { debugPrint('Error cargando datos: $e'); }
+    } catch (e) { 
+      debugPrint('Error carga inicial: $e'); 
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
-  Future<void> _guardarAjuste() async {
+  Future<void> _guardarCarga() async {
     if (_ubicacionSeleccionadaId == null || _pipetaSeleccionadaId == null) return;
+    
+    final llenos = int.tryParse(_llenosController.text) ?? 0;
+    final vacios = int.tryParse(_vaciosController.text) ?? 0;
+
     setState(() => _isLoading = true);
     try {
-      final res = await http.post(
-        Uri.parse('http://127.0.0.1:8000/api/v1/inventario/ajuste'),
-        headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
-        body: jsonEncode({"ubicacion_id": _ubicacionSeleccionadaId, "tipo_pipeta_id": _pipetaSeleccionadaId, "cantidad_llenos": int.tryParse(_llenosController.text) ?? 0, "cantidad_vacios": int.tryParse(_vaciosController.text) ?? 0}),
-      );
-      if (res.statusCode == 200) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Inventario guardado con éxito'), backgroundColor: Colors.green));
-        _llenosController.clear(); _vaciosController.clear();
-      } else { throw Exception('Error al guardar'); }
+      await Api.post('/api/v1/inventario/ajuste', {
+        "ubicacion_id": _ubicacionSeleccionadaId,
+        "tipo_pipeta_id": _pipetaSeleccionadaId,
+        "cantidad_llenos": llenos,
+        "cantidad_vacios": vacios
+      });
+      
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Stock ajustado con éxito'), backgroundColor: Colors.green));
+      _llenosController.clear();
+      _vaciosController.clear();
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${e.toString()}'), backgroundColor: Colors.red));
-    } finally { setState(() => _isLoading = false); }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    } finally { 
+      setState(() => _isLoading = false); 
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Carga Inicial / Ajuste'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
-      body: _isLoading ? const Center(child: CircularProgressIndicator()) : Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('Registra el inventario físico real. Esto sobrescribirá el stock actual.', style: TextStyle(color: Colors.grey)),
-            const SizedBox(height: 20),
-            DropdownButtonFormField<int>(
-              initialValue: _ubicacionSeleccionadaId,
-              decoration: const InputDecoration(labelText: 'Ubicación / Módulo'),
-              items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text("${u['codigo']} - ${u['nombre']}"))).toList(),
-              onChanged: (v) => setState(() => _ubicacionSeleccionadaId = v),
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<int>(
-              initialValue: _pipetaSeleccionadaId,
-              decoration: const InputDecoration(labelText: 'Marca y Capacidad'),
-              items: _pipetas.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text("${p['codigo']} - ${p['nombre']}"))).toList(),
-              onChanged: (v) => setState(() => _pipetaSeleccionadaId = v),
-            ),
-            const SizedBox(height: 16),
-            Row(
+      appBar: AppBar(title: const Text('Carga Inicial de Inventario'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+      body: _isLoading 
+        ? const Center(child: CircularProgressIndicator())
+        : Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(child: TextField(controller: _llenosController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Cant. Llenos'))),
-                const SizedBox(width: 10),
-                Expanded(child: TextField(controller: _vaciosController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Cant. Vacíos'))),
+                const Text('Asigna el stock real con el que cuenta la bodega hoy.', style: TextStyle(color: Colors.grey)),
+                const SizedBox(height: 20),
+                
+                DropdownButtonFormField<int>(
+                  initialValue: _ubicacionSeleccionadaId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Bodega / Módulo', prefixIcon: Icon(Icons.warehouse)),
+                  items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text("${u['codigo']} - ${u['nombre']}"))).toList(),
+                  onChanged: (v) => setState(() => _ubicacionSeleccionadaId = v),
+                ),
+                const SizedBox(height: 16),
+
+                DropdownButtonFormField<int>(
+                  initialValue: _pipetaSeleccionadaId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Tipo de Pipeta', prefixIcon: Icon(Icons.propane_tank)),
+                  items: _pipetas.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text("${p['codigo']} - ${p['nombre']}"))).toList(),
+                  onChanged: (v) => setState(() => _pipetaSeleccionadaId = v),
+                ),
+                const SizedBox(height: 16),
+
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _llenosController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(labelText: 'Cant. Llenos', prefixIcon: Icon(Icons.check_circle, color: Colors.green)),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _vaciosController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(labelText: 'Cant. Vacíos', prefixIcon: Icon(Icons.remove_circle, color: Colors.grey)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+
+                ElevatedButton.icon(
+                  onPressed: _guardarCarga,
+                  icon: const Icon(Icons.save),
+                  label: const Text('Establecer Stock'),
+                  style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                ),
               ],
             ),
-            const SizedBox(height: 24),
-            ElevatedButton.icon(
-              onPressed: _guardarAjuste,
-              icon: const Icon(Icons.save),
-              label: const Text('Guardar Stock Físico'),
-              style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50), backgroundColor: Colors.orange, foregroundColor: Colors.white),
-            ),
-          ],
-        ),
-      ),
+          ),
     );
   }
 }
 
 // ==========================================
-// PANTALLA 9: VISTA DEL MENSAJERO (AUTO-ACTUALIZABLE)
+// PANTALLA 9: VISTA DEL MENSAJERO (CON RECIBOS)
 // ==========================================
 class MensajeroScreen extends StatefulWidget {
   const MensajeroScreen({super.key});
@@ -2000,8 +2213,11 @@ class MensajeroScreen extends StatefulWidget {
 
 class _MensajeroScreenState extends State<MensajeroScreen> {
   List<dynamic> _pedidos = [];
+  List<dynamic> _historial = [];
+  List<dynamic> _recibos = []; // NUEVO: Lista de recibos
+  Map<String, dynamic>? _liquidacion; 
   bool _isLoading = false;
-  String _token = '';
+  int? _userId;
   
   Timer? _timer;
   int _pedidosPreviosCount = 0;
@@ -2014,6 +2230,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     _timer = Timer.periodic(const Duration(seconds: 15), (timer) {
       if (mounted) {
         _cargarPedidos(silencioso: true);
+        _cargarLiquidacion(silencioso: true);
       }
     });
   }
@@ -2025,40 +2242,70 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
   }
 
   Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
+    try {
+      final me = await Api.get('/api/v1/me') as Map<String, dynamic>;
+      _userId = me['id'];
+    } catch (e) {
+      debugPrint('Error obteniendo perfil: $e');
+    }
+    
     await _cargarPedidos();
+    await _cargarHistorial();
+    await _cargarRecibos(); // NUEVO
+    await _cargarLiquidacion();
+  }
+
+  Future<void> _cargarLiquidacion({bool silencioso = false}) async {
+    if (_userId == null) return;
+    if (!silencioso) setState(() => _isLoading = true);
+    try {
+      final res = await Api.get('/api/v1/liquidacion/$_userId');
+      setState(() => _liquidacion = res as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('Error liquidacion: $e');
+    } finally {
+      if (!silencioso) setState(() => _isLoading = false);
+    }
   }
 
   Future<void> _cargarPedidos({bool silencioso = false}) async {
     if (!silencioso) setState(() => _isLoading = true);
-    
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/mensajero/pedidos'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) {
-        final nuevosPedidos = jsonDecode(res.body) as List;
-        
-        if (nuevosPedidos.length > _pedidosPreviosCount && _pedidosPreviosCount != 0) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('🔔 ¡Nuevo pedido asignado a tu ruta!', style: TextStyle(fontWeight: FontWeight.bold)),
-                backgroundColor: Colors.orange,
-                duration: Duration(seconds: 4),
-              )
-            );
-          }
+      final nuevosPedidos = await Api.get('/api/v1/mensajero/pedidos') as List;
+      if (nuevosPedidos.length > _pedidosPreviosCount && _pedidosPreviosCount != 0) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('🔔 ¡Nuevo pedido asignado a tu ruta!', style: TextStyle(fontWeight: FontWeight.bold)), backgroundColor: Colors.orange, duration: Duration(seconds: 4))
+          );
         }
-        
-        setState(() {
-          _pedidos = nuevosPedidos;
-          _pedidosPreviosCount = nuevosPedidos.length;
-        });
       }
+      setState(() {
+        _pedidos = nuevosPedidos;
+        _pedidosPreviosCount = nuevosPedidos.length;
+      });
     } catch (e) {
-      debugPrint(e.toString()); 
+      debugPrint('Error pedidos: $e'); 
     } finally { 
       if (!silencioso) setState(() => _isLoading = false); 
+    }
+  }
+
+  Future<void> _cargarHistorial() async {
+    try {
+      final res = await Api.get('/api/v1/mensajero/historial') as List;
+      setState(() => _historial = res);
+    } catch (e) {
+      debugPrint('Error historial: $e');
+    }
+  }
+
+  // NUEVO: Cargar recibos de dinero
+  Future<void> _cargarRecibos() async {
+    try {
+      final res = await Api.get('/api/v1/mensajero/recogidas') as List;
+      setState(() => _recibos = res);
+    } catch (e) {
+      debugPrint('Error recibos: $e');
     }
   }
 
@@ -2069,63 +2316,97 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const LoginScreen()));
   }
 
+  void _mostrarDialogoRecogida() {
+    final montoController = TextEditingController();
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Entregar Efectivo'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Ingresa el monto que le vas a entregar físicamente al administrador.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: montoController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Monto a entregar', prefixText: '\$ '),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                if (montoController.text.isEmpty) return;
+                setDialogState(() => isSaving = true);
+                try {
+                  await Api.post('/api/v1/mensajero/recogidas', {"monto": double.parse(montoController.text)});
+                  if (!mounted) return;
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Solicitud enviada. Espera la confirmación del admin.'), backgroundColor: Colors.green));
+                  _cargarLiquidacion();
+                  _cargarRecibos(); // Recargamos los recibos
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
+              },
+              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Enviar Solicitud'),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _marcarEntregado(int ventaId) async {
     bool? seEntrego = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('¿Se pudo entregar?'),
-        content: const Text('Si no se entregó, deberás tomar una foto de la novedad (ej. local cerrado).'),
+        content: const Text('Si no se entregó, deberás tomar una foto de la novedad.'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('No entregado', style: TextStyle(color: Colors.red)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-            child: const Text('Sí, entregado'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No entregado', style: TextStyle(color: Colors.red))),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Sí, entregado')),
         ],
       ),
     );
 
     if (seEntrego == null) return; 
 
-    final ImagePicker picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.camera);
-    
-    if (seEntrego == false && image == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Debes tomar una foto como evidencia de la novedad.'), backgroundColor: Colors.orange),
-        );
+    XFile? image;
+    if (seEntrego == false) {
+      image = await pickImageWithChoice(context);
+      if (image == null) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes subir una foto como evidencia.'), backgroundColor: Colors.orange));
+        return;
       }
-      return;
     }
 
     setState(() => _isLoading = true);
     try {
-      var request = http.MultipartRequest('POST', Uri.parse('http://127.0.0.1:8000/api/v1/mensajero/entregar/$ventaId'));
-      request.headers['Authorization'] = 'Bearer $_token';
-      
+      var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/mensajero/entregar/$ventaId')));
+      final prefs = await SharedPreferences.getInstance();
+      request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
       request.fields['se_entrego'] = seEntrego.toString(); 
       
       if (image != null) {
         final bytes = await image.readAsBytes();
-        request.files.add(http.MultipartFile.fromBytes(
-          'foto_entrega',
-          bytes,
-          filename: image.name,
-        ));
+        request.files.add(http.MultipartFile.fromBytes('foto_entrega', bytes, filename: image.name));
       }
       var streamedResponse = await request.send();
       var response = await http.Response.fromStream(streamedResponse);
 
       if (response.statusCode == 200) {
         if (!mounted) return;
-        String mensaje = seEntrego ? '¡Entrega registrada con éxito!' : 'Novedad registrada. El pedido quedará pendiente.';
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(mensaje), backgroundColor: seEntrego ? Colors.green : Colors.orange));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(seEntrego ? '¡Entrega exitosa!' : 'Novedad registrada.'), backgroundColor: seEntrego ? Colors.green : Colors.orange));
         _cargarPedidos();
+        _cargarHistorial();
+        _cargarLiquidacion(); 
       } else {
         final body = jsonDecode(response.body);
         throw Exception(body['detail'] ?? 'Error al procesar');
@@ -2137,108 +2418,261 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Mis Entregas Pendientes'), 
-        backgroundColor: Colors.orange, 
-        foregroundColor: Colors.white,
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: () => _cargarPedidos()),
-          IconButton(icon: const Icon(Icons.logout), onPressed: _logout),
-        ],
-      ),
-      body: _isLoading && _pedidos.isEmpty
-          ? const Center(child: CircularProgressIndicator()) 
-          : _pedidos.isEmpty 
-            ? Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+  Widget _buildLiquidacionDetail(String title, num amount, Color color) {
+    return Column(
+      children: [
+        Text(title, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.bold)),
+        Text('\$${amount.toStringAsFixed(0)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+      ],
+    );
+  }
+
+  Widget _buildPendientes() {
+    if (_isLoading && _pedidos.isEmpty) return const Center(child: CircularProgressIndicator());
+    if (_pedidos.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.check_circle_outline, size: 80, color: Colors.green.shade300),
+            const SizedBox(height: 16),
+            const Text('¡Todo al día!', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.grey)),
+            const Text('No tienes entregas pendientes.', style: TextStyle(color: Colors.grey)),
+          ],
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: _pedidos.length,
+      itemBuilder: (context, index) {
+        final p = _pedidos[index];
+        return Card(
+          elevation: 3,
+          margin: const EdgeInsets.only(bottom: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Icon(Icons.check_circle_outline, size: 80, color: Colors.green.shade300),
-                    const SizedBox(height: 16),
-                    const Text('¡Todo al día!', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.grey)),
-                    const Text('No tienes entregas pendientes por ahora.', style: TextStyle(color: Colors.grey)),
+                    Expanded(child: Text(p['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18), overflow: TextOverflow.ellipsis)),
+                    Text('\$${p['total'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green)),
                   ],
                 ),
-              )
-            : RefreshIndicator(
-                onRefresh: () => _cargarPedidos(),
-                child: ListView.builder(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: _pedidos.length,
-                  itemBuilder: (context, index) {
-                    final p = _pedidos[index];
-                    return Card(
-                      elevation: 3,
-                      margin: const EdgeInsets.only(bottom: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(child: Text(p['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18), overflow: TextOverflow.ellipsis)),
-                                Text('\$${p['total'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green)),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                const Icon(Icons.location_on, size: 16, color: Colors.red),
-                                const SizedBox(width: 4),
-                                Expanded(child: Text(p['direccion'], style: const TextStyle(fontSize: 14))),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                const Icon(Icons.phone, size: 16, color: Colors.blue),
-                                const SizedBox(width: 4),
-                                Text(p['telefono'], style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.blue)),
-                              ],
-                            ),
-                            const Divider(height: 24),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Chip(
-                                  label: Text('${p['cantidad']}x ${p['pipeta']}', style: const TextStyle(fontSize: 12)),
-                                  backgroundColor: Colors.orange.shade100,
-                                ),
-                                Chip(
-                                  label: Text(p['tipo_pago'], style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                                  backgroundColor: p['tipo_pago'] == 'EFECTIVO' ? Colors.green.shade100 : Colors.grey.shade300,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            ElevatedButton.icon(
-                              onPressed: () => _marcarEntregado(p['id']),
-                              icon: const Icon(Icons.camera_alt),
-                              label: const Text('Registrar Visita / Entrega'),
-                              style: ElevatedButton.styleFrom(
-                                minimumSize: const Size(double.infinity, 45), 
-                                backgroundColor: Colors.orange, 
-                                foregroundColor: Colors.white
-                              ),
-                            )
-                          ],
+                const SizedBox(height: 8),
+                Row(children: [const Icon(Icons.location_on, size: 16, color: Colors.red), const SizedBox(width: 4), Expanded(child: Text(p['direccion'] ?? 'Sin dirección'))]),
+                const SizedBox(height: 4),
+                Row(children: [const Icon(Icons.phone, size: 16, color: Colors.blue), const SizedBox(width: 4), Text(p['telefono'] ?? 'N/A', style: const TextStyle(color: Colors.blue, fontWeight: FontWeight.bold))]),
+                const Divider(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Chip(label: Text('${p['cantidad']}x ${p['pipeta']}', style: const TextStyle(fontSize: 12)), backgroundColor: Colors.orange.shade100),
+                    Chip(label: Text(p['tipo_pago'], style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), backgroundColor: p['tipo_pago'] == 'EFECTIVO' ? Colors.green.shade100 : Colors.grey.shade300),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: () => _marcarEntregado(p['id']),
+                  icon: const Icon(Icons.camera_alt),
+                  label: const Text('Registrar Visita / Entrega'),
+                  style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 45), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                )
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHistorial() {
+    if (_historial.isEmpty) return const Center(child: Text('Aún no tienes historial de entregas.', style: TextStyle(color: Colors.grey)));
+    
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: _historial.length,
+      itemBuilder: (context, index) {
+        final p = _historial[index];
+        final estado = p['estado_entrega'];
+        
+        Color badgeColor = Colors.grey;
+        String badgeText = estado;
+        if (estado == 'ENTREGADO') { badgeColor = Colors.green; badgeText = 'Entregado'; }
+        if (estado == 'NOVEDAD') { badgeColor = Colors.red; badgeText = 'Novedad'; }
+        if (estado == 'ANULADA') { badgeColor = Colors.grey.shade700; badgeText = 'Anulada por Admin'; }
+
+        return Card(
+          elevation: 1,
+          margin: const EdgeInsets.only(bottom: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: badgeColor.withValues(alpha: 0.5)),
+          ),
+          child: ListTile(
+            title: Text(p['cliente'], style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text('${p['fecha']} | ${p['cantidad']}x ${p['pipeta']}'),
+            trailing: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text('\$${p['total'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(badgeText, style: TextStyle(fontSize: 10, color: badgeColor, fontWeight: FontWeight.bold)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // NUEVO: Pantalla de recibos de dinero
+  Widget _buildRecibos() {
+    if (_recibos.isEmpty) return const Center(child: Text('No has entregado efectivo aún.', style: TextStyle(color: Colors.grey)));
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: _recibos.length,
+      itemBuilder: (context, index) {
+        final r = _recibos[index];
+        final isConfirmado = r['estado'] == 'CONFIRMADA';
+        
+        return Card(
+          elevation: 2,
+          margin: const EdgeInsets.only(bottom: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: isConfirmado ? Colors.green.shade300 : Colors.orange.shade300),
+          ),
+          child: ListTile(
+            leading: CircleAvatar(
+              backgroundColor: isConfirmado ? Colors.green.shade50 : Colors.orange.shade50,
+              child: Icon(Icons.receipt_long, color: isConfirmado ? Colors.green : Colors.orange),
+            ),
+            title: Text('Entrega de Efectivo', style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text(r['fecha']),
+            trailing: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text('\$${r['monto'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Text(
+                  isConfirmado ? 'Confirmado' : 'Pendiente',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: isConfirmado ? Colors.green : Colors.orange),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 3, // Ahora son 3 pestañas
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Mi Ruta y Entregas'), 
+          backgroundColor: Colors.orange, 
+          foregroundColor: Colors.white,
+          actions: [
+            IconButton(icon: const Icon(Icons.attach_money), onPressed: _mostrarDialogoRecogida, tooltip: 'Registrar Gasto'),
+            IconButton(icon: const Icon(Icons.logout), onPressed: _logout),
+          ],
+          bottom: const TabBar(
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: Colors.white,
+            tabs: [
+              Tab(text: 'Pendientes', icon: Icon(Icons.delivery_dining)),
+              Tab(text: 'Historial', icon: Icon(Icons.history)),
+              Tab(text: 'Recibos', icon: Icon(Icons.receipt)), // NUEVA PESTAÑA
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            // TARJETA DE LIQUIDACIÓN (Fija arriba)
+            if (_liquidacion != null)
+              Card(
+                elevation: 4,
+                margin: const EdgeInsets.all(12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                color: Colors.blue.shade900,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      const Text('EFECTIVO A ENTREGAR HOY', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold)),
+                      Text('\$${_liquidacion!['total_a_liquidar'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold)),
+                      const Divider(color: Colors.white30, height: 24),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          _buildLiquidacionDetail('Efectivo', _liquidacion!['efectivo'], Colors.greenAccent),
+                          _buildLiquidacionDetail('Transfer.', _liquidacion!['transferencia'], Colors.cyanAccent),
+                          _buildLiquidacionDetail('Gastos', -_liquidacion!['gastos'], Colors.redAccent),
+                        ],
+                      ),
+                      if ((_liquidacion!['credito'] as num) > 0) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(4)),
+                          child: Text('Créditos (Fiados): \$${_liquidacion!['credito'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+                        )
+                      ],
+                      const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        onPressed: _mostrarDialogoRecogida,
+                        icon: const Icon(Icons.money, size: 18),
+                        label: const Text('Entregar Efectivo al Admin'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: Colors.blue.shade900,
+                          minimumSize: const Size(double.infinity, 40),
                         ),
                       ),
-                    );
-                  },
+                    ],
+                  ),
                 ),
               ),
+
+            // CONTENIDO DE LAS PESTAÑAS
+            Expanded(
+              child: TabBarView(
+                children: [
+                  RefreshIndicator(
+                    onRefresh: () async { await _cargarPedidos(); await _cargarLiquidacion(); },
+                    child: _buildPendientes(),
+                  ),
+                  RefreshIndicator(
+                    onRefresh: _cargarHistorial,
+                    child: _buildHistorial(),
+                  ),
+                  RefreshIndicator(
+                    onRefresh: _cargarRecibos,
+                    child: _buildRecibos(),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
+
+
 // ==========================================
-// PANTALLA 10: FINANZAS Y GASTOS
+// PANTALLA 10: FINANZAS Y GASTOS (CON RECOGIDAS)
 // ==========================================
 class FinanzasScreen extends StatefulWidget {
   const FinanzasScreen({super.key});
@@ -2249,8 +2683,8 @@ class FinanzasScreen extends StatefulWidget {
 class _FinanzasScreenState extends State<FinanzasScreen> {
   Map<String, dynamic>? _resumen;
   bool _isLoading = false;
-  String _token = '';
   List<dynamic> _mensajeros = []; 
+  List<dynamic> _recogidas = [];
   int? _mensajeroSeleccionadoGasto; 
 
   @override
@@ -2260,37 +2694,26 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
   }
 
   Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-    
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/usuarios/mensajeros'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) {
-        setState(() => _mensajeros = jsonDecode(res.body));
-      }
-    } catch (e) {
-      debugPrint('Error cargando mensajeros: $e');
-    }
+      _mensajeros = await Api.get('/api/v1/usuarios/mensajeros') as List<dynamic>;
+    } catch (e) { debugPrint('Error cargando mensajeros: $e'); }
+    
+    await _cargarFinanzas();
+    await _cargarRecogidas();
+  }
 
-    _cargarFinanzas();
+  Future<void> _cargarRecogidas() async {
+    try {
+      _recogidas = await Api.get('/api/v1/admin/recogidas/pendientes') as List<dynamic>;
+      setState(() {});
+    } catch (e) { debugPrint('Error recogidas: $e'); }
   }
 
   Future<void> _cargarFinanzas() async {
     setState(() => _isLoading = true);
     try {
-      final res = await http.get(
-        Uri.parse('http://127.0.0.1:8000/api/v1/finanzas'),
-        headers: {"Authorization": "Bearer $_token"},
-      );
-      if (res.statusCode == 200) {
-        setState(() => _resumen = jsonDecode(res.body));
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error ${res.statusCode}: ${res.body}'), backgroundColor: Colors.red),
-          );
-        }
-      }
+      final res = await Api.get('/api/v1/finanzas');
+      setState(() => _resumen = res as Map<String, dynamic>);
     } catch (e) {
       debugPrint('Error finanzas: $e');
     } finally {
@@ -2298,7 +2721,19 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
     }
   }
 
+  Future<void> _confirmarRecogida(int id) async {
+    try {
+      await Api.post('/api/v1/admin/recogidas/$id/confirmar', {});
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Recibo generado con éxito'), backgroundColor: Colors.green));
+      _cargarRecogidas();
+      _cargarFinanzas();
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    }
+  }
+
   void _mostrarDialogoGasto() {
+    // ... (Mismo código del diálogo de gastos anterior) ...
     final descController = TextEditingController();
     final montoController = TextEditingController();
     bool isSaving = false;
@@ -2311,63 +2746,34 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
-                controller: descController,
-                decoration: const InputDecoration(labelText: 'Descripción (Ej. Gasolina)'),
-              ),
+              TextField(controller: descController, decoration: const InputDecoration(labelText: 'Descripción')),
               const SizedBox(height: 8),
-              TextField(
-                controller: montoController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Monto', prefixText: '\$ '),
-              ),
+              TextField(controller: montoController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Monto', prefixText: '\$ ')),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(
                 initialValue: _mensajeroSeleccionadoGasto,
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Asignar a Mensajero (Opcional)'),
-                items: _mensajeros.map((m) => DropdownMenuItem<int>(
-                  value: m['id'], 
-                  child: Text(m['username'], overflow: TextOverflow.ellipsis)
-                )).toList(),
+                items: _mensajeros.map((m) => DropdownMenuItem<int>(value: m['id'], child: Text(m['username'], overflow: TextOverflow.ellipsis))).toList(),
                 onChanged: (v) => setDialogState(() => _mensajeroSeleccionadoGasto = v),
               ),
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancelar'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
             ElevatedButton(
               onPressed: isSaving ? null : () async {
                 if (descController.text.isEmpty || montoController.text.isEmpty) return;
                 setDialogState(() => isSaving = true);
                 try {
-                  final res = await http.post(
-                    Uri.parse('http://127.0.0.1:8000/api/v1/gastos'),
-                    headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
-                    body: jsonEncode({
-                      "descripcion": descController.text.trim(),
-                      "monto": double.parse(montoController.text),
-                      "mensajero_id": _mensajeroSeleccionadoGasto 
-                    }),
-                  );
-                  if (res.statusCode == 200) {
-                    if (!mounted) return;
-                    Navigator.pop(context);
-                    setState(() => _mensajeroSeleccionadoGasto = null);
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gasto registrado'), backgroundColor: Colors.green));
-                    _cargarFinanzas();
-                  } else {
-                    throw Exception(res.body);
-                  }
-                } catch (e) {
-                  setDialogState(() => isSaving = false);
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
-                }
+                  await Api.post('/api/v1/gastos', {"descripcion": descController.text.trim(), "monto": double.parse(montoController.text), "mensajero_id": _mensajeroSeleccionadoGasto});
+                  if (!mounted) return;
+                  Navigator.pop(context);
+                  setState(() => _mensajeroSeleccionadoGasto = null);
+                  _cargarFinanzas();
+                } catch (e) { setDialogState(() => isSaving = false); }
               },
-              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar Gasto'),
+              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
             )
           ],
         ),
@@ -2377,18 +2783,30 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Finanzas y Gastos'),
-        backgroundColor: Colors.orange,
-        foregroundColor: Colors.white,
-        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarFinanzas)],
-      ),
-      body: _isLoading
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Finanzas'),
+          backgroundColor: Colors.orange,
+          foregroundColor: Colors.white,
+          actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: () { _cargarFinanzas(); _cargarRecogidas(); })],
+          bottom: const TabBar(
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: Colors.white,
+            tabs: [
+              Tab(text: 'Resumen', icon: Icon(Icons.pie_chart)),
+              Tab(text: 'Recogidas', icon: Icon(Icons.money)),
+            ],
+          ),
+        ),
+        body: _isLoading 
           ? const Center(child: CircularProgressIndicator())
-          : _resumen == null
-              ? const Center(child: Text('Error al cargar datos'))
-              : Column(
+          : TabBarView(
+              children: [
+                // --- PESTAÑA 1: RESUMEN Y GASTOS ---
+                Column(
                   children: [
                     Container(
                       margin: const EdgeInsets.all(16),
@@ -2396,42 +2814,19 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                       decoration: BoxDecoration(
                         gradient: LinearGradient(colors: [Colors.blue.shade900, Colors.blue.shade700]),
                         borderRadius: BorderRadius.circular(16),
-                        boxShadow: [
-                          BoxShadow(color: Colors.blue.withValues(alpha: 0.4), blurRadius: 8, offset: const Offset(0, 4))
-                        ],
                       ),
                       child: Column(
                         children: [
-                          const Text('BALANCE TOTAL',
-                              style: TextStyle(color: Colors.white70, fontSize: 14, letterSpacing: 1.5)),
+                          const Text('BALANCE TOTAL', style: TextStyle(color: Colors.white70, fontSize: 14, letterSpacing: 1.5)),
                           const SizedBox(height: 8),
-                          Text('\$${_resumen!['balance'].toStringAsFixed(0)}',
-                              style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
+                          Text('\$${_resumen?['balance']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
                           const SizedBox(height: 16),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceAround,
                             children: [
-                              Column(
-                                children: [
-                                  const Text('INGRESOS',
-                                      style: TextStyle(
-                                          color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)),
-                                  Text('\$${_resumen!['ingresos'].toStringAsFixed(0)}',
-                                      style: const TextStyle(
-                                          color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                                ],
-                              ),
+                              Column(children: [const Text('INGRESOS', style: TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['ingresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
                               Container(width: 1, height: 40, color: Colors.white30),
-                              Column(
-                                children: [
-                                  const Text('EGRESOS',
-                                      style: TextStyle(
-                                          color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)),
-                                  Text('\$${_resumen!['egresos'].toStringAsFixed(0)}',
-                                      style: const TextStyle(
-                                          color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                                ],
-                              ),
+                              Column(children: [const Text('EGRESOS', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['egresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
                             ],
                           )
                         ],
@@ -2442,20 +2837,14 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Últimos Gastos',
-                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                          TextButton.icon(
-                            onPressed: _mostrarDialogoGasto,
-                            icon: const Icon(Icons.add_circle, color: Colors.orange),
-                            label: const Text('Nuevo Gasto', style: TextStyle(color: Colors.orange)),
-                          )
+                          const Text('Últimos Gastos', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                          TextButton.icon(onPressed: _mostrarDialogoGasto, icon: const Icon(Icons.add_circle, color: Colors.orange), label: const Text('Nuevo Gasto', style: TextStyle(color: Colors.orange)))
                         ],
                       ),
                     ),
                     Expanded(
-                      child: (_resumen!['historial_gastos'] as List).isEmpty
-                          ? const Center(
-                              child: Text('No hay gastos registrados', style: TextStyle(color: Colors.grey)))
+                      child: (_resumen?['historial_gastos'] as List?)?.isEmpty ?? true
+                          ? const Center(child: Text('No hay gastos registrados', style: TextStyle(color: Colors.grey)))
                           : ListView.builder(
                               padding: const EdgeInsets.symmetric(horizontal: 16),
                               itemCount: (_resumen!['historial_gastos'] as List).length,
@@ -2465,16 +2854,10 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                                   elevation: 1,
                                   margin: const EdgeInsets.only(bottom: 8),
                                   child: ListTile(
-                                    leading: CircleAvatar(
-                                      backgroundColor: Colors.red.shade50,
-                                      child: const Icon(Icons.money_off, color: Colors.red),
-                                    ),
-                                    title: Text(g['descripcion'],
-                                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                                    leading: CircleAvatar(backgroundColor: Colors.red.shade50, child: const Icon(Icons.money_off, color: Colors.red)),
+                                    title: Text(g['descripcion'], style: const TextStyle(fontWeight: FontWeight.bold)),
                                     subtitle: Text(g['fecha'], style: const TextStyle(fontSize: 12)),
-                                    trailing: Text('-\$${g['monto'].toStringAsFixed(0)}',
-                                        style: const TextStyle(
-                                            color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
+                                    trailing: Text('-\$${g['monto'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
                                   ),
                                 );
                               },
@@ -2482,11 +2865,48 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                     )
                   ],
                 ),
+
+                // --- PESTAÑA 2: RECOGIDAS ---
+                _recogidas.isEmpty
+                    ? const Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.check_circle, size: 60, color: Colors.green), SizedBox(height: 16), Text('No hay recogidas pendientes', style: TextStyle(color: Colors.grey))]))
+                    : ListView.builder(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: _recogidas.length,
+                        itemBuilder: (context, index) {
+                          final r = _recogidas[index];
+                          return Card(
+                            elevation: 3,
+                            margin: const EdgeInsets.only(bottom: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.orange.shade300)),
+                            child: ListTile(
+                              leading: CircleAvatar(backgroundColor: Colors.orange.shade100, child: const Icon(Icons.money, color: Colors.orange)),
+                              title: Text(r['mensajero'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                              subtitle: Text('Solicitado a las ${r['fecha']}'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('\$${r['monto'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green)),
+                                  const SizedBox(width: 12),
+                                  IconButton(
+                                    icon: const Icon(Icons.check_circle, color: Colors.green, size: 30),
+                                    onPressed: () => _confirmarRecogida(r['id']),
+                                    tooltip: 'Confirmar Recepción de Dinero',
+                                  )
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ],
+            ),
+      ),
     );
   }
 }
+
 // ==========================================
-// PANTALLA 11: GESTIÓN DE MENSAJEROS
+// PANTALLA 11: GESTIÓN DE MENSAJEROS (RECUPERADA)
 // ==========================================
 class GestionMensajerosScreen extends StatefulWidget {
   const GestionMensajerosScreen({super.key});
@@ -2497,65 +2917,78 @@ class GestionMensajerosScreen extends StatefulWidget {
 class _GestionMensajerosScreenState extends State<GestionMensajerosScreen> {
   List<dynamic> _mensajeros = [];
   bool _isLoading = false;
-  String _token = '';
 
   @override
-  void initState() { super.initState(); _initData(); }
-
-  Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-    _cargarMensajeros();
+  void initState() { 
+    super.initState(); 
+    _cargarMensajeros(); 
   }
 
   Future<void> _cargarMensajeros() async {
     setState(() => _isLoading = true);
     try {
-      final res = await http.get(Uri.parse('http://127.0.0.1:8000/api/v1/usuarios/mensajeros'), headers: {"Authorization": "Bearer $_token"});
-      if (res.statusCode == 200) setState(() => _mensajeros = jsonDecode(res.body));
-    } catch (e) { debugPrint(e.toString()); } finally { setState(() => _isLoading = false); }
+      final res = await Api.get('/api/v1/usuarios/mensajeros');
+      setState(() => _mensajeros = res as List<dynamic>);
+    } catch (e) { 
+      debugPrint('Error mensajeros: $e'); 
+    } finally {
+      setState(() => _isLoading = false);
+    }
   }
 
   Future<void> _cambiarEstado(int id, String nuevoEstado) async {
     try {
-      await http.put(
-        Uri.parse('http://127.0.0.1:8000/api/v1/usuarios/$id/estado'),
-        headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
-        body: jsonEncode({"estado": nuevoEstado}),
-      );
+      await Api.put('/api/v1/usuarios/$id/estado', {"estado": nuevoEstado});
       _cargarMensajeros();
-    } catch (e) { debugPrint(e.toString()); }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al cambiar estado: $e'), backgroundColor: Colors.red),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Disponibilidad Mensajeros'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
-      body: _isLoading ? const Center(child: CircularProgressIndicator()) : ListView.builder(
-        padding: const EdgeInsets.all(12),
-        itemCount: _mensajeros.length,
-        itemBuilder: (context, index) {
-          final m = _mensajeros[index];
-          final estado = m['estado'] ?? 'DISPONIBLE';
-          Color color = estado == 'DISPONIBLE' ? Colors.green : (estado == 'OCUPADO' ? Colors.orange : Colors.red);
-          
-          return Card(
-            child: ListTile(
-              leading: CircleAvatar(
-                backgroundColor: color.withValues(alpha: 0.2),
-                child: Icon(Icons.person, color: color),
-              ),
-              title: Text(m['username'], style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text('Estado actual: $estado', style: TextStyle(color: color, fontWeight: FontWeight.bold)),
-              trailing: DropdownButton<String>(
-                value: estado,
-                items: ['DISPONIBLE', 'OCUPADO', 'AUSENTE'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                onChanged: (v) => _cambiarEstado(m['id'], v!),
-              ),
-            ),
-          );
-        },
-      ),
+      body: _isLoading 
+        ? const Center(child: CircularProgressIndicator()) 
+        : ListView.builder(
+            padding: const EdgeInsets.all(12),
+            itemCount: _mensajeros.length,
+            itemBuilder: (context, index) {
+              final m = _mensajeros[index];
+              
+              String estado = m['estado']?.toString().toUpperCase() ?? 'DISPONIBLE';
+              if (!['DISPONIBLE', 'OCUPADO', 'AUSENTE'].contains(estado)) {
+                estado = 'DISPONIBLE'; 
+              }
+              
+              Color color = estado == 'DISPONIBLE' ? Colors.green : (estado == 'OCUPADO' ? Colors.orange : Colors.red);
+              final username = m['username'] ?? m['nombre'] ?? 'Sin nombre'; 
+
+              return Card(
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: color.withValues(alpha: 0.2),
+                    child: Icon(Icons.person, color: color),
+                  ),
+                  title: Text(username, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text('Estado actual: $estado', style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+                  trailing: DropdownButton<String>(
+                    value: estado,
+                    items: ['DISPONIBLE', 'OCUPADO', 'AUSENTE'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                    onChanged: (v) {
+                      if (v != null && v != estado) {
+                        _cambiarEstado(m['id'], v);
+                      }
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
     );
   }
 }
