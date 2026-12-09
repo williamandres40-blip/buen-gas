@@ -76,6 +76,9 @@ class UsuarioDB(Base):
     rol = Column(String)
     ubicacion_id = Column(Integer, ForeignKey("ubicaciones.id"), nullable=True)
     estado = Column(String, default="DISPONIBLE")
+    telefono = Column(String, nullable=True)
+    direccion = Column(String, nullable=True)
+    notas = Column(String, nullable=True)
 
 class VentaDB(Base):
     __tablename__ = "ventas"
@@ -715,7 +718,12 @@ def listar_ventas(
 def listar_usuarios(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
     if current_user.rol != "ADMIN":
         raise HTTPException(403, "Solo admin")
-    return db.query(UsuarioDB).all()
+    usuarios = db.query(UsuarioDB).all()
+    return [{
+        "id": u.id, "username": u.username, "rol": u.rol, 
+        "estado": u.estado, "telefono": u.telefono, 
+        "direccion": u.direccion, "notas": u.notas
+    } for u in usuarios]
 
 @app.post("/api/v1/usuarios")
 def crear_usuario(data: UserCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
@@ -771,11 +779,17 @@ def crear_gasto(data: GastoCreate, db: Session = Depends(get_db), current_user: 
 def obtener_finanzas(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
     if current_user.rol != "ADMIN":
         raise HTTPException(403, "Solo admin")
-    total_ventas = db.query(func.sum(VentaDB.total)).filter(
-        VentaDB.estado_entrega.notin_(["NOVEDAD", "ANULADA"])
-    ).scalar() or 0
+    
+    # Filtro base para ventas válidas (que no estén anuladas ni en novedad)
+    ventas_validas = db.query(VentaDB).filter(VentaDB.estado_entrega.notin_(["NOVEDAD", "ANULADA"]))
+
+    total_ventas = sum((Decimal(str(v.total)) for v in ventas_validas), Decimal("0"))
+    total_efectivo = sum((Decimal(str(v.total)) for v in ventas_validas if v.tipo_pago == "EFECTIVO"), Decimal("0"))
+    total_transferencia = sum((Decimal(str(v.total)) for v in ventas_validas if v.tipo_pago == "TRANSFERENCIA"), Decimal("0"))
+    total_credito = sum((Decimal(str(v.total)) for v in ventas_validas if v.tipo_pago == "CREDITO"), Decimal("0"))
+
     total_gastos = db.query(func.sum(GastoDB.monto)).scalar() or 0
-    balance = float(total_ventas) - float(total_gastos)
+    balance = total_ventas - Decimal(str(total_gastos))
 
     gastos_db = db.query(GastoDB).order_by(GastoDB.fecha.desc()).limit(50).all()
     historial_gastos = [{
@@ -784,9 +798,12 @@ def obtener_finanzas(db: Session = Depends(get_db), current_user: UsuarioDB = De
     } for g in gastos_db]
 
     return {
-        "ingresos": float(total_ventas),
+        "ingresos": float(total_ventas), 
         "egresos": float(total_gastos),
-        "balance": balance,
+        "balance": float(balance), 
+        "efectivo": float(total_efectivo),
+        "transferencia": float(total_transferencia),
+        "credito": float(total_credito),
         "historial_gastos": historial_gastos,
     }
 
@@ -1098,6 +1115,23 @@ def confirmar_recogida(recogida_id: int, db: Session = Depends(get_db), current_
     r.fecha_confirmacion = datetime.utcnow()
     db.commit()
     return {"status": "success", "mensaje": "Recogida confirmada y recibo generado"}
+
+class UsuarioUpdate(BaseModel):
+    telefono: Optional[str] = None
+    direccion: Optional[str] = None
+    notas: Optional[str] = None
+
+@app.put("/api/v1/usuarios/{usuario_id}/perfil")
+def actualizar_perfil(usuario_id: int, data: UsuarioUpdate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "ADMIN": raise HTTPException(403, "Solo admin")
+    user = db.query(UsuarioDB).filter(UsuarioDB.id == usuario_id).first()
+    if not user: raise HTTPException(404, "Usuario no encontrado")
+    
+    user.telefono = data.telefono
+    user.direccion = data.direccion
+    user.notas = data.notas
+    db.commit()
+    return {"status": "success", "mensaje": "Perfil actualizado"}
 
 # Static files al final
 app.mount("/", StaticFiles(directory="web", html=True), name="web")
