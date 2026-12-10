@@ -277,7 +277,7 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
 }
 
 // ==========================================
-// PANTALLA 1: MOVIMIENTOS (VENTAS Y TRASLADOS)
+// PANTALLA 1: MOVIMIENTOS (CREAR PEDIDO Y DESPACHO)
 // ==========================================
 class MovimientoScreen extends StatefulWidget {
   const MovimientoScreen({super.key});
@@ -286,22 +286,13 @@ class MovimientoScreen extends StatefulWidget {
 }
 
 class _MovimientoScreenState extends State<MovimientoScreen> {
-  List<dynamic> _ubicaciones = [];
+  int _currentTab = 0; 
+  
   List<dynamic> _clientes = [];
-  List<dynamic> _mensajeros = [];
   List<dynamic> _inventario = [];
   bool _isLoading = false;
-  String _token = '';
   
-  String _tipoMovimiento = "CLIENTE";
-
-  int? _ubicacionOrigenId;
-  int? _ubicacionDestinoId;
-  
-  // Cambiamos a guardar el objeto completo del cliente
   Map<String, dynamic>? _clienteSeleccionado; 
-  
-  int? _mensajeroSeleccionadoId;
   String _tipoPago = "EFECTIVO";
   bool _esVentaCilindro = false;
 
@@ -314,18 +305,10 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
   int _cantidadRecibe = 1;
 
   final _precioController = TextEditingController(text: "50000");
-  XFile? _fotoComprobante;
-  XFile? _fotoEntrega;
 
-
-  Future<void> _cargarMensajeros() async {
-    try {
-      final res = await Api.get('/api/v1/usuarios/mensajeros');
-      setState(() => _mensajeros = res as List<dynamic>);
-    } catch (e) { 
-      debugPrint('Error mensajeros: $e'); 
-    }
-  }
+  List<dynamic> _pedidosPendientes = [];
+  List<dynamic> _mensajeros = [];
+  List<dynamic> _ubicaciones = [];
 
   @override
   void initState() {
@@ -334,71 +317,39 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     _precioController.addListener(() => setState(() {}));
   }
 
-   Future<void> _initData() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('token') ?? '';
-    try {
-      _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
-    } catch (e) { 
-      debugPrint('Error clientes: $e'); 
-    }
-    await _cargarMensajeros();
-    await _cargarUbicaciones();
-  }
-
-  Future<void> _cargarUbicaciones() async {
-    try {
-      final res = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
-      setState(() {
-        _ubicaciones = res;
-        if (_ubicaciones.isNotEmpty) {
-          _ubicacionOrigenId = _ubicaciones[0]['id'];
-          if (_ubicaciones.length > 1) _ubicacionDestinoId = _ubicaciones[1]['id'];
-        }
-      });
-      await _cargarInventario();
-    } catch (e) { 
-      debugPrint('Error ubicaciones: $e'); 
-    }
-  }
-
-  Future<void> _cargarInventario() async {
-    if (_ubicacionOrigenId == null) return;
-    setState(() => _isLoading = true);
-    try {
-      _inventario = await Api.get('/api/v1/inventario/$_ubicacionOrigenId') as List<dynamic>;
-      setState(() {
-        _marcaEntrega = null; _pipetaEntregaId = null; _cantidadEntrega = 1;
-        _marcaRecibe = null; _pipetaRecibeId = null; _cantidadRecibe = 1;
-      });
-    } catch (e) { 
-      debugPrint('Error inventario: $e'); 
-    } finally { 
-      setState(() => _isLoading = false); 
-    }
-  }
-
   @override
   void dispose() {
     _precioController.dispose();
     super.dispose();
   }
 
-    Future<void> _seleccionarFoto(String tipo) async {
-    final image = await pickImageWithChoice(context);
-    if (image != null) {
-      setState(() {
-        if (tipo == 'comprobante') { _fotoComprobante = image; } else { _fotoEntrega = image; }
-      });
+  Future<void> _initData() async {
+    try {
+      _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
+      _mensajeros = await Api.get('/api/v1/usuarios/mensajeros') as List<dynamic>;
+      _ubicaciones = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      
+      if (_ubicaciones.isNotEmpty) {
+        _inventario = await Api.get('/api/v1/inventario/${_ubicaciones[0]['id']}') as List<dynamic>;
+      }
+    } catch (e) {
+      debugPrint('Error initData: $e');
+    }
+    await _cargarPedidosPendientes();
+  }
+
+  Future<void> _cargarPedidosPendientes() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await Api.get('/api/v1/ventas?estado=PENDIENTE_ASIGNACION') as List<dynamic>;
+      setState(() => _pedidosPendientes = res);
+    } catch (e) {
+      debugPrint('Error pendientes: $e');
+    } finally {
+      setState(() => _isLoading = false);
     }
   }
 
-  double get _totalVenta {
-    double precio = double.tryParse(_precioController.text) ?? 0;
-    return precio * _cantidadEntrega;
-  }
-
-  // --- NUEVO: BUSCADOR DE CLIENTES POR NOMBRE O CELULAR ---
   void _abrirBuscadorClientes() {
     showModalBottomSheet(
       context: context,
@@ -428,7 +379,11 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                       prefixIcon: const Icon(Icons.search),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                    onChanged: (val) => setModalState(() => busqueda = val),
+                    onChanged: (val) {
+                      Future.delayed(const Duration(milliseconds: 250), () {
+                        if (context.mounted) setModalState(() => busqueda = val);
+                      });
+                    },
                   ),
                   const SizedBox(height: 12),
                   Expanded(
@@ -461,170 +416,62 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     );
   }
 
-  // --- VER HISTORIAL DEL CLIENTE ---
-  Future<void> _verHistorialCliente() async {
-    if (_clienteSeleccionado == null) return;
-    
-    showDialog(
-      context: context,
-      builder: (context) => const Center(child: CircularProgressIndicator()),
-      barrierDismissible: false,
-    );
-
-    try {
-      // Usamos nuestra nueva conexión centralizada
-      final data = await Api.get('/api/v1/clientes/${_clienteSeleccionado!['id']}/historial') as Map<String, dynamic>;
-      
-      if (!mounted) return;
-      Navigator.pop(context); // Cierra el cargando
-
-      final ventas = data['historial_ventas'] as List;
-      
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(data['cliente']),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Deuda actual: \$${data['saldo_cartera']}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
-                const Divider(),
-                const Text('Últimas compras:', style: TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                if (ventas.isEmpty)
-                  const Text('Este cliente no tiene compras registradas.')
-                else
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: ventas.length,
-                      itemBuilder: (ctx, i) {
-                        final v = ventas[i];
-                        return ListTile(
-                          dense: true,
-                          title: Text('${v['fecha']} - ${v['cantidad']}x ${v['pipeta']}'),
-                          subtitle: Text('Pago: ${v['tipo_pago']} | Estado: ${v['estado_entrega']}'),
-                          trailing: Text('\$${v['total']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                        );
-                      },
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar'))],
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        Navigator.pop(context); // Cierra el cargando si hay error
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error al cargar historial: $e'), backgroundColor: Colors.red));
-      }
-    }
-  }
-
-  Future<void> _procesarMovimiento() async {
-    if (_tipoMovimiento == "CLIENTE" && _clienteSeleccionado == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes buscar y seleccionar un cliente'), backgroundColor: Colors.red));
+  Future<void> _procesarPedido() async {
+    if (_clienteSeleccionado == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes seleccionar un cliente'), backgroundColor: Colors.red));
       return;
     }
     if (_pipetaEntregaId == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes seleccionar el cilindro a entregar'), backgroundColor: Colors.red));
       return;
     }
-    if (_tipoMovimiento == "TRASLADO" && _ubicacionDestinoId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes seleccionar el destino del traslado'), backgroundColor: Colors.red));
+    
+    final precio = double.tryParse(_precioController.text);
+    if (precio == null || precio <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes ingresar un precio válido'), backgroundColor: Colors.red));
       return;
     }
 
-    // --- NUEVO: MODAL DE CONFIRMACIÓN ---
-    if (_tipoMovimiento == "CLIENTE") {
-      final pipetaObj = _inventario.firstWhere(
-        (e) => e['tipo_pipeta_id'] == _pipetaEntregaId,
-        orElse: () => {'codigo': 'N/A'},
-      );
-      final ok = await confirmarVenta(
-        context,
-        cliente: _clienteSeleccionado!['nombre'],
-        cantidad: _cantidadEntrega,
-        pipeta: pipetaObj['codigo'].toString(),
-        total: _totalVenta,
-        tipoPago: _tipoPago,
-      );
-      if (!ok) return; 
-    }
-    // ------------------------------------
+    final pipetaObj = _inventario.firstWhere((e) => e['tipo_pipeta_id'] == _pipetaEntregaId, orElse: () => {'codigo': 'N/A'});
+    final ok = await confirmarVenta(
+      context,
+      cliente: _clienteSeleccionado!['nombre'],
+      cantidad: _cantidadEntrega,
+      pipeta: pipetaObj['codigo'].toString(),
+      total: _totalVenta,
+      tipoPago: _tipoPago,
+    );
+    if (!ok) return; 
 
-
-    setState(() { _isLoading = true; });
-
+    setState(() => _isLoading = true);
     try {
-      http.Response response;
+      var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/movimientos/cliente')));
+      final prefs = await SharedPreferences.getInstance();
+      request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
+      
+      request.fields['cliente_id'] = _clienteSeleccionado!['id'].toString();
+      request.fields['tipo_pago'] = _tipoPago;
+      request.fields['tipo_pipeta_entrega_id'] = _pipetaEntregaId.toString();
+      request.fields['cantidad_entrega'] = _cantidadEntrega.toString();
+      request.fields['precio_unitario'] = _precioController.text;
+      request.fields['es_venta_cilindro'] = _esVentaCilindro.toString();
 
-      if (_tipoMovimiento == "CLIENTE") {
-        var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/movimientos/cliente')));
-        request.headers['Authorization'] = 'Bearer $_token';
-        request.fields['ubicacion_origen_id'] = _ubicacionOrigenId.toString();
-        request.fields['cliente_id'] = _clienteSeleccionado!['id'].toString();
-        request.fields['tipo_pago'] = _tipoPago;
-        request.fields['tipo_pipeta_entrega_id'] = _pipetaEntregaId.toString();
-        request.fields['cantidad_entrega'] = _cantidadEntrega.toString();
-        request.fields['precio_unitario'] = _precioController.text;
-        request.fields['es_venta_cilindro'] = _esVentaCilindro.toString();
-
-        if (!_esVentaCilindro && _pipetaRecibeId != null && _cantidadRecibe > 0) {
-          request.fields['tipo_pipeta_recibe_id'] = _pipetaRecibeId.toString();
-          request.fields['cantidad_recibe'] = _cantidadRecibe.toString();
-        }
-        if (_mensajeroSeleccionadoId != null) request.fields['mensajero_id'] = _mensajeroSeleccionadoId.toString();
-
-        if (_fotoComprobante != null) {
-          final bytes = await _fotoComprobante!.readAsBytes();
-          request.files.add(http.MultipartFile.fromBytes('foto_comprobante', bytes, filename: _fotoComprobante!.name));
-        }
-        if (_fotoEntrega != null) {
-          final bytes = await _fotoEntrega!.readAsBytes();
-          request.files.add(http.MultipartFile.fromBytes('foto_entrega', bytes, filename: _fotoEntrega!.name));
-        }
-        var streamedResponse = await request.send();
-        response = await http.Response.fromStream(streamedResponse);
-
-      } else {
-        List<Map<String, dynamic>> detalles = [];
-        if (_pipetaEntregaId != null && _cantidadEntrega > 0) {
-          detalles.add({"tipo_pipeta_id": _pipetaEntregaId, "llenos_entregados": _cantidadEntrega, "vacios_recibidos": 0});
-        }
-        if (_pipetaRecibeId != null && _cantidadRecibe > 0) {
-          detalles.add({"tipo_pipeta_id": _pipetaRecibeId, "llenos_entregados": 0, "vacios_recibidos": _cantidadRecibe});
-        }
-
-        response = await http.post(
-          Uri.parse(ApiConfig.url('/api/v1/movimientos/traslado')),
-          headers: {"Content-Type": "application/json", "Authorization": "Bearer $_token"},
-          body: jsonEncode({
-            "ubicacion_origen_id": _ubicacionOrigenId,
-            "ubicacion_destino_id": _ubicacionDestinoId,
-            "detalles": detalles
-          })
-        );
+      if (!_esVentaCilindro && _pipetaRecibeId != null && _cantidadRecibe > 0) {
+        request.fields['tipo_pipeta_recibe_id'] = _pipetaRecibeId.toString();
+        request.fields['cantidad_recibe'] = _cantidadRecibe.toString();
       }
+      
+      var streamedResponse = await request.send();
+      var response = await http.Response.fromStream(streamedResponse);
 
       if (response.statusCode == 200) {
         final res = jsonDecode(response.body);
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['mensaje']), backgroundColor: Colors.green));
-        await _cargarInventario();
-        await _cargarMensajeros();
         setState(() { 
-          _fotoComprobante = null; 
-          _fotoEntrega = null; 
-          _esVentaCilindro = false; 
-          _mensajeroSeleccionadoId = null; 
-          _clienteSeleccionado = null; // Limpiar cliente
+          _esVentaCilindro = false; _clienteSeleccionado = null;
         });
+        _cargarPedidosPendientes();
       } else {
         final body = jsonDecode(response.body);
         throw Exception(body['detail'] ?? 'Error al procesar');
@@ -635,42 +482,65 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     } finally { setState(() { _isLoading = false; }); }
   }
 
-  // Helpers para los dropdowns (sin cambios)
-  Widget _buildMarcaDropdown({required String? value, required ValueChanged<String?> onChanged}) {
-    return DropdownButtonFormField<String>(
-      initialValue: value,
-      isExpanded: true,
-      decoration: const InputDecoration(labelText: 'Marca'),
-      items: _marcasDisponibles.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))).toList(),
-      onChanged: onChanged,
+  void _abrirDialogoDespacho(dynamic pedido) {
+    int? mensajeroId;
+    
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: Text('Despachar Pedido #${pedido['id']}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Cliente: ${pedido['cliente']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text('${pedido['cantidad']}x ${pedido['pipeta']} - \$${pedido['total']}'),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<int>(
+                  decoration: const InputDecoration(labelText: 'Asignar Mensajero'),
+                  items: _mensajeros.where((m) => m['estado'] == 'DISPONIBLE').map((m) {
+                    final bodega = _ubicaciones.firstWhere((u) => u['id'] == m['ubicacion_id'], orElse: () => {'codigo': 'SIN BODEGA'});
+                    return DropdownMenuItem<int>(
+                      value: m['id'], 
+                      child: Text('${m['username']} (Bodega: ${bodega['codigo']})')
+                    );
+                  }).toList(),
+                  onChanged: (v) => setDialogState(() => mensajeroId = v),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+              ElevatedButton(
+                onPressed: mensajeroId == null ? null : () async {
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+                  try {
+                    await Api.post('/api/v1/ventas/${pedido['id']}/despachar', {"mensajero_id": mensajeroId});
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pedido despachado con éxito'), backgroundColor: Colors.green));
+                    _cargarPedidosPendientes(); 
+                    _initData(); 
+                  } catch (e) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                  } finally {
+                    setState(() => _isLoading = false);
+                  }
+                },
+                child: const Text('Despachar'),
+              ),
+            ],
+          );
+        }
+      ),
     );
   }
 
-  Widget _buildReferenciaDropdown({required String? marca, required int? value, required ValueChanged<int?> onChanged, required bool showLlenos}) {
-    final pipetas = _getPipetasPorMarca(marca);
-    return DropdownButtonFormField<int>(
-      initialValue: value,
-      isExpanded: true,
-      decoration: const InputDecoration(labelText: 'Referencia'),
-      items: pipetas.isEmpty ? null : pipetas.map((p) {
-        final stock = showLlenos ? p['cantidad_llenos'] : p['cantidad_vacios'];
-        return DropdownMenuItem<int>(
-          value: p['tipo_pipeta_id'],
-          child: Text("${p['codigo']} (Stk: $stock)", overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-        );
-      }).toList(),
-      onChanged: marca == null ? null : onChanged,
-    );
-  }
-
-  Widget _buildCantidadDropdown({required int value, required ValueChanged<int?> onChanged}) {
-    return DropdownButtonFormField<int>(
-      initialValue: value,
-      isExpanded: true,
-      decoration: const InputDecoration(labelText: 'Cant.'),
-      items: List.generate(20, (i) => i + 1).map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
-      onChanged: onChanged,
-    );
+  double get _totalVenta {
+    double precio = double.tryParse(_precioController.text) ?? 0;
+    return precio * _cantidadEntrega;
   }
 
   List<String> get _marcasDisponibles {
@@ -684,260 +554,306 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     return _inventario.where((e) => e['marca'] == marca).toList();
   }
 
+  Widget _buildMarcaDropdown({required String? value, required ValueChanged<String?> onChanged}) {
+    return DropdownButtonFormField<String>(
+      initialValue: value, isExpanded: true, decoration: const InputDecoration(labelText: 'Marca'),
+      items: _marcasDisponibles.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))).toList(),
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _buildReferenciaDropdown({required String? marca, required int? value, required ValueChanged<int?> onChanged}) {
+    final pipetas = _getPipetasPorMarca(marca);
+    return DropdownButtonFormField<int>(
+      initialValue: value, isExpanded: true, decoration: const InputDecoration(labelText: 'Referencia'),
+      items: pipetas.isEmpty ? null : pipetas.map((p) => DropdownMenuItem<int>(value: p['tipo_pipeta_id'], child: Text(p['codigo'], style: const TextStyle(fontSize: 12)))).toList(),
+      onChanged: marca == null ? null : onChanged,
+    );
+  }
+
+  Widget _buildCantidadDropdown({required int value, required ValueChanged<int?> onChanged}) {
+    return DropdownButtonFormField<int>(
+      initialValue: value, isExpanded: true, decoration: const InputDecoration(labelText: 'Cant.'),
+      items: List.generate(20, (i) => i + 1).map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
+      onChanged: onChanged,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Registrar Movimiento'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : SingleChildScrollView(
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Movimientos'),
+          backgroundColor: Colors.orange, foregroundColor: Colors.white,
+          bottom: TabBar(
+            onTap: (index) {
+              setState(() => _currentTab = index);
+              if (index == 1) _cargarPedidosPendientes();
+            },
+            indicatorColor: Colors.white,
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            tabs: const [
+              Tab(text: 'Crear Pedido', icon: Icon(Icons.add_shopping_cart)),
+              Tab(text: 'Despacho', icon: Icon(Icons.local_shipping)),
+            ],
+          ),
+        ),
+        body: _isLoading 
+            ? const Center(child: CircularProgressIndicator())
+            : IndexedStack(
+                index: _currentTab,
+                children: [
+                  _buildCrearPedidoTab(),
+                  _buildDespachoTab(),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildCrearPedidoTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Card(
+            elevation: 2,
+            child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: "CLIENTE", label: Text('A Cliente'), icon: Icon(Icons.person)),
-                      ButtonSegment(value: "TRASLADO", label: Text('Traslado'), icon: Icon(Icons.local_shipping)),
-                    ],
-                    selected: {_tipoMovimiento},
-                    onSelectionChanged: (Set<String> newSelection) {
-                      setState(() => _tipoMovimiento = newSelection.first);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-
-                  Card(
-                    elevation: 2,
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        children: [
-                          DropdownButtonFormField<int>(
-                            initialValue: _ubicacionOrigenId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Origen', prefixIcon: Icon(Icons.location_on)),
-                            items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text(u['codigo']))).toList(),
-                            onChanged: (v) { setState(() => _ubicacionOrigenId = v); _cargarInventario(); },
-                          ),
-                          
-                          if (_tipoMovimiento == "TRASLADO") ...[
-                            const SizedBox(height: 12),
-                            DropdownButtonFormField<int>(
-                              initialValue: _ubicacionDestinoId,
-                              isExpanded: true,
-                              decoration: const InputDecoration(labelText: 'Destino', prefixIcon: Icon(Icons.arrow_forward)),
-                              items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text(u['codigo']))).toList(),
-                              onChanged: (v) => setState(() => _ubicacionDestinoId = v),
-                            ),
-                          ],
-                          
-                          if (_tipoMovimiento == "CLIENTE") ...[
-                            const SizedBox(height: 12),
-                            
-                            // NUEVO BOTÓN BUSCADOR DE CLIENTES
-                            InkWell(
-                              onTap: _abrirBuscadorClientes,
-                              child: InputDecorator(
-                                decoration: const InputDecoration(
-                                  labelText: 'Cliente (Toca para buscar)',
-                                  prefixIcon: Icon(Icons.search),
-                                  suffixIcon: Icon(Icons.arrow_drop_down),
-                                ),
-                                child: Text(
-                                  _clienteSeleccionado != null ? _clienteSeleccionado!['nombre'] : 'Buscar por nombre o celular...',
-                                  style: TextStyle(
-                                    color: _clienteSeleccionado != null ? Colors.black : Colors.grey.shade600,
-                                    fontWeight: _clienteSeleccionado != null ? FontWeight.bold : FontWeight.normal,
-                                  ),
-                                ),
-                              ),
-                            ),
-
-                            // TARJETA CON DIRECCIÓN E HISTORIAL (Aparece cuando se elige un cliente)
-                            if (_clienteSeleccionado != null)
-                              Container(
-                                margin: const EdgeInsets.only(top: 8),
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: Colors.orange.shade50,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.orange.shade200),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('📍 ${_clienteSeleccionado!['direccion'] ?? 'Sin dirección registrada'}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.orange)),
-                                    const SizedBox(height: 4),
-                                    Text('📞 ${_clienteSeleccionado!['telefono'] ?? 'Sin teléfono'}', style: const TextStyle(fontSize: 13, color: Colors.grey)),
-                                    const SizedBox(height: 8),
-                                    // BOTÓN VER HISTORIAL
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        onPressed: _verHistorialCliente,
-                                        icon: const Icon(Icons.history, size: 18),
-                                        label: const Text('Ver Historial Completo'),
-                                        style: OutlinedButton.styleFrom(foregroundColor: Colors.orange, side: const BorderSide(color: Colors.orange)),
-                                      ),
-                                    )
-                                  ],
-                                ),
-                              ),
-
-                            const SizedBox(height: 12),
-                            DropdownButtonFormField<String>(
-                              initialValue: _tipoPago,
-                              isExpanded: true,
-                              decoration: const InputDecoration(labelText: 'Pago', prefixIcon: Icon(Icons.payment)),
-                              items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((e) => DropdownMenuItem(value: e, child: Text(e, style: const TextStyle(fontSize: 12)))).toList(),
-                              onChanged: (v) => setState(() => _tipoPago = v!),
-                            ),
-
-                            const SizedBox(height: 12),
-                            DropdownButtonFormField<int>(
-                              initialValue: _mensajeroSeleccionadoId,
-                              isExpanded: true,
-                              decoration: const InputDecoration(labelText: 'Asignar Mensajero (Solo Disponibles)', prefixIcon: Icon(Icons.delivery_dining)),
-                              items: _mensajeros
-                                  .where((m) => m['estado'] == 'DISPONIBLE')
-                                  .map((m) => DropdownMenuItem<int>(
-                                    value: m['id'], 
-                                    child: Text(m['username'])
-                                  )).toList(),
-                              onChanged: (v) => setState(() => _mensajeroSeleccionadoId = v),
-                              hint: const Text('No hay mensajeros disponibles'),
-                            ),
-                          ]
-                        ],
+                  InkWell(
+                    onTap: _abrirBuscadorClientes,
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Cliente (Toca para buscar)',
+                        prefixIcon: Icon(Icons.search),
+                        suffixIcon: Icon(Icons.arrow_drop_down),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // RESTO DEL CÓDIGO DE ENTREGA/RECIBO (Se mantiene igual)
-                  Card(
-                    elevation: 2,
-                    color: Colors.green.shade50,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.green.shade300)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(Icons.arrow_upward, color: Colors.green.shade800),
-                              const SizedBox(width: 8),
-                              Text(_tipoMovimiento == "CLIENTE" ? 'ENTREGAR AL CLIENTE' : 'ENVIAR A DESTINO', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(flex: 3, child: _buildMarcaDropdown(value: _marcaEntrega, onChanged: (v) => setState(() { _marcaEntrega = v; _pipetaEntregaId = null; }))),
-                              const SizedBox(width: 8),
-                              Expanded(flex: 3, child: _buildReferenciaDropdown(marca: _marcaEntrega, value: _pipetaEntregaId, showLlenos: true, onChanged: (v) => setState(() => _pipetaEntregaId = v))),
-                              const SizedBox(width: 8),
-                              Expanded(flex: 2, child: _buildCantidadDropdown(value: _cantidadEntrega, onChanged: (v) => setState(() => _cantidadEntrega = v!))),
-                            ],
-                          ),
-                          if (_tipoMovimiento == "CLIENTE") ...[
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _precioController,
-                                    keyboardType: TextInputType.number,
-                                    decoration: const InputDecoration(labelText: 'Precio Unit.', prefixText: '\$ '),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                                  decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.green.shade400)),
-                                  child: Text(
-                                    '\$${_totalVenta.toStringAsFixed(0)}',
-                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade900, fontSize: 16),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ]
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  Card(
-                    elevation: 2,
-                    color: _esVentaCilindro ? Colors.grey.shade200 : Colors.blue.shade50,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: _esVentaCilindro ? Colors.grey.shade400 : Colors.blue.shade300)),
-                    child: Opacity(
-                      opacity: _esVentaCilindro ? 0.4 : 1.0,
-                      child: IgnorePointer(
-                        ignoring: _esVentaCilindro,
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(Icons.arrow_downward, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800),
-                                  const SizedBox(width: 8),
-                                  Text(_tipoMovimiento == "CLIENTE" ? 'RECIBIR DEL CLIENTE' : 'RECIBIR EN ORIGEN', style: TextStyle(fontWeight: FontWeight.bold, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800, fontSize: 13)),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Expanded(flex: 3, child: _buildMarcaDropdown(value: _marcaRecibe, onChanged: (v) => setState(() { _marcaRecibe = v; _pipetaRecibeId = null; }))),
-                                  const SizedBox(width: 8),
-                                  Expanded(flex: 3, child: _buildReferenciaDropdown(marca: _marcaRecibe, value: _pipetaRecibeId, showLlenos: false, onChanged: (v) => setState(() => _pipetaRecibeId = v))),
-                                  const SizedBox(width: 8),
-                                  Expanded(flex: 2, child: _buildCantidadDropdown(value: _cantidadRecibe, onChanged: (v) => setState(() => _cantidadRecibe = v!))),
-                                ],
-                              ),
-                            ],
-                          ),
+                      child: Text(
+                        _clienteSeleccionado != null ? _clienteSeleccionado!['nombre'] : 'Buscar por nombre o celular...',
+                        style: TextStyle(
+                          color: _clienteSeleccionado != null ? Colors.black : Colors.grey.shade600,
+                          fontWeight: _clienteSeleccionado != null ? FontWeight.bold : FontWeight.normal,
                         ),
                       ),
                     ),
                   ),
-
-                  if (_tipoMovimiento == "CLIENTE") ...[
-                    const SizedBox(height: 4),
-                    CheckboxListTile(
-                      title: const Text('Venta de Cilindro (No recibir envase)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                      value: _esVentaCilindro,
-                      onChanged: (v) => setState(() => _esVentaCilindro = v!),
-                      controlAffinity: ListTileControlAffinity.leading,
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
+                  if (_clienteSeleccionado != null)
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.orange.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // NUEVO DISEÑO ALINEADO PARA DIRECCIÓN
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.location_on, size: 16, color: Colors.orange),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  _clienteSeleccionado!['direccion'] ?? 'Sin dirección registrada', 
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.orange)
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          // NUEVO DISEÑO ALINEADO PARA TELÉFONO
+                          Row(
+                            children: [
+                              const Icon(Icons.phone, size: 16, color: Colors.grey),
+                              const SizedBox(width: 6),
+                              Text(
+                                _clienteSeleccionado!['telefono'] ?? 'Sin teléfono', 
+                                style: const TextStyle(fontSize: 13, color: Colors.grey)
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 12),
-                    Row(
-  children: [
-    Expanded(child: PhotoThumb(file: _fotoComprobante, label: 'Comprobante', onTap: () => _seleccionarFoto('comprobante'))),
-    const SizedBox(width: 8),
-    Expanded(child: PhotoThumb(file: _fotoEntrega, label: 'Evidencia', onTap: () => _seleccionarFoto('entrega'))),
-  ],
-),
-                  ],
-                  const SizedBox(height: 20),
-
-                  ElevatedButton.icon(
-                    onPressed: _procesarMovimiento,
-                    icon: const Icon(Icons.save),
-                    label: Text(_tipoMovimiento == "CLIENTE" ? 'Procesar Venta' : 'Procesar Traslado'),
-                    style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 55), backgroundColor: Colors.orange, foregroundColor: Colors.white, textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _tipoPago, isExpanded: true, decoration: const InputDecoration(labelText: 'Pago', prefixIcon: Icon(Icons.payment)),
+                    items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((e) => DropdownMenuItem(value: e, child: Text(e, style: const TextStyle(fontSize: 12)))).toList(),
+                    onChanged: (v) => setState(() => _tipoPago = v!),
                   ),
                 ],
               ),
             ),
+          ),
+          const SizedBox(height: 12),
+
+          Card(
+            elevation: 2, color: Colors.green.shade50,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.green.shade300)),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.arrow_upward, color: Colors.green.shade800),
+                      const SizedBox(width: 8),
+                      Text('ENTREGAR AL CLIENTE', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(flex: 3, child: _buildMarcaDropdown(value: _marcaEntrega, onChanged: (v) => setState(() { _marcaEntrega = v; _pipetaEntregaId = null; }))),
+                      const SizedBox(width: 8),
+                      Expanded(flex: 3, child: _buildReferenciaDropdown(marca: _marcaEntrega, value: _pipetaEntregaId, onChanged: (v) => setState(() => _pipetaEntregaId = v))),
+                      const SizedBox(width: 8),
+                      Expanded(flex: 2, child: _buildCantidadDropdown(value: _cantidadEntrega, onChanged: (v) => setState(() => _cantidadEntrega = v!))),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _precioController,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Precio Unit.', prefixText: '\$ '),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                        decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.green.shade400)),
+                        child: Text('\$${_totalVenta.toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade900, fontSize: 16)),
+                      ),
+                    ],
+                  )
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          Card(
+            elevation: 2, color: _esVentaCilindro ? Colors.grey.shade200 : Colors.blue.shade50,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: _esVentaCilindro ? Colors.grey.shade400 : Colors.blue.shade300)),
+            child: Opacity(
+              opacity: _esVentaCilindro ? 0.4 : 1.0,
+              child: IgnorePointer(
+                ignoring: _esVentaCilindro,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.arrow_downward, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800),
+                          const SizedBox(width: 8),
+                          Text('RECIBIR DEL CLIENTE', style: TextStyle(fontWeight: FontWeight.bold, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(flex: 3, child: _buildMarcaDropdown(value: _marcaRecibe, onChanged: (v) => setState(() { _marcaRecibe = v; _pipetaRecibeId = null; }))),
+                          const SizedBox(width: 8),
+                          Expanded(flex: 3, child: _buildReferenciaDropdown(marca: _marcaRecibe, value: _pipetaRecibeId, onChanged: (v) => setState(() => _pipetaRecibeId = v))),
+                          const SizedBox(width: 8),
+                          Expanded(flex: 2, child: _buildCantidadDropdown(value: _cantidadRecibe, onChanged: (v) => setState(() => _cantidadRecibe = v!))),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          CheckboxListTile(
+            title: const Text('Venta de Cilindro (No recibir envase)', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+            value: _esVentaCilindro,
+            onChanged: (v) => setState(() => _esVentaCilindro = v!),
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
+          
+          const SizedBox(height: 20),
+
+          ElevatedButton.icon(
+            onPressed: _procesarPedido,
+            icon: const Icon(Icons.save),
+            label: const Text('CREAR PEDIDO'),
+            style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 55), backgroundColor: Colors.orange, foregroundColor: Colors.white, textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDespachoTab() {
+    if (_pedidosPendientes.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.inbox, size: 80, color: Colors.grey.shade300),
+            const SizedBox(height: 16),
+            const Text('No hay pedidos pendientes por despachar', style: TextStyle(color: Colors.grey)),
+          ],
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: _pedidosPendientes.length,
+      itemBuilder: (context, index) {
+        final p = _pedidosPendientes[index];
+        return Card(
+          elevation: 3,
+          margin: const EdgeInsets.only(bottom: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Pedido #${p['id']}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    Text('\$${p['total'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green)),
+                  ],
+                ),
+                const Divider(),
+                Text(p['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 4),
+                Text('${p['cantidad']}x ${p['pipeta']} | ${p['tipo_pago']}', style: const TextStyle(color: Colors.grey)),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: () => _abrirDialogoDespacho(p),
+                  icon: const Icon(Icons.local_shipping),
+                  label: const Text('Asignar Mensajero y Despachar'),
+                  style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 45), backgroundColor: Colors.blue, foregroundColor: Colors.white),
+                )
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -993,10 +909,16 @@ class _InventarioTableroScreenState extends State<InventarioTableroScreen> {
     }
 
     return Scaffold(
-            appBar: AppBar(
+                  appBar: AppBar(
         title: const Text('Tablero de Inventario'),
         backgroundColor: Colors.orange, foregroundColor: Colors.white,
         actions: [
+          // BOTÓN NUEVO DE TRASLADO
+          IconButton(
+            icon: const Icon(Icons.local_shipping), 
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const TrasladoScreen())).then((_) => _cargarTablero()),
+            tooltip: 'Hacer Traslado entre Bodegas',
+          ),
           IconButton(
             icon: const Icon(Icons.edit_note), 
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const CargaInicialScreen())),
@@ -1005,6 +927,7 @@ class _InventarioTableroScreenState extends State<InventarioTableroScreen> {
           IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarTablero),
         ],
       ),
+      
       body: _isLoading && _tablero.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
@@ -2313,6 +2236,90 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     if (!mounted) return;
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const LoginScreen()));
   }
+      void _mostrarDialogoGasto() {
+    final descController = TextEditingController();
+    final montoController = TextEditingController();
+    XFile? fotoRecibo; // Variable para la foto
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Registrar Gasto'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: descController,
+                decoration: const InputDecoration(labelText: 'Motivo (Ej. Gasolina)'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: montoController,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Monto', prefixText: '\$ '),
+              ),
+              const SizedBox(height: 12),
+              // Usamos nuestro widget de foto
+              PhotoThumb(
+                file: fotoRecibo, 
+                label: 'Foto del Recibo', 
+                onTap: () async {
+                  final img = await pickImageWithChoice(context);
+                  if (img != null) setDialogState(() => fotoRecibo = img);
+                }
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                if (descController.text.isEmpty || montoController.text.isEmpty) return;
+                if (fotoRecibo == null) {
+                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('La foto del recibo es obligatoria'), backgroundColor: Colors.red));
+                   return;
+                }
+                
+                setDialogState(() => isSaving = true);
+                try {
+                  // Ahora es un MultipartRequest para enviar la imagen
+                  var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/gastos')));
+                  final prefs = await SharedPreferences.getInstance();
+                  request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
+                  
+                  request.fields['descripcion'] = descController.text.trim();
+                  request.fields['monto'] = montoController.text;
+                  
+                  final bytes = await fotoRecibo!.readAsBytes();
+                  request.files.add(http.MultipartFile.fromBytes('foto_recibo', bytes, filename: fotoRecibo!.name));
+
+                  var streamedResponse = await request.send();
+                  var response = await http.Response.fromStream(streamedResponse);
+
+                  if (response.statusCode == 200) {
+                    if (!mounted) return;
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gasto registrado con éxito'), backgroundColor: Colors.green));
+                    _cargarLiquidacion(); 
+                  } else {
+                    throw Exception('Error al subir el gasto');
+                  }
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
+              },
+              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
+            )
+          ],
+        ),
+      ),
+    );
+  }// <--- ESTA LLAVE ES LA QUE FALTABA
+
+  
 
   void _mostrarDialogoRecogida() {
     final montoController = TextEditingController();
@@ -2579,8 +2586,8 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
           title: const Text('Mi Ruta y Entregas'), 
           backgroundColor: Colors.orange, 
           foregroundColor: Colors.white,
-          actions: [
-            IconButton(icon: const Icon(Icons.attach_money), onPressed: _mostrarDialogoRecogida, tooltip: 'Registrar Gasto'),
+                    actions: [
+            IconButton(icon: const Icon(Icons.attach_money), onPressed: _mostrarDialogoGasto, tooltip: 'Registrar Gasto'),
             IconButton(icon: const Icon(Icons.logout), onPressed: _logout),
           ],
           bottom: const TabBar(
@@ -2795,6 +2802,31 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
     );
   }
 
+  void _mostrarFoto(String? url, String titulo) {
+    if (url == null || url.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay foto adjunta')));
+      return;
+    }
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppBar(
+              title: Text(titulo), 
+              backgroundColor: Colors.orange, 
+              foregroundColor: Colors.white, 
+              automaticallyImplyLeading: false, 
+              actions: [IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))]
+            ),
+            Image.network(ApiConfig.image(url), fit: BoxFit.contain, errorBuilder: (_, _, _) => const Padding(padding: EdgeInsets.all(20), child: Text('Error al cargar la imagen'))),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
@@ -2820,84 +2852,112 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
           ? const Center(child: CircularProgressIndicator())
           : TabBarView(
               children: [
-                // --- PESTAÑA 1: RESUMEN ---
-                Column(
-                  children: [
-                    Container(
-                      margin: const EdgeInsets.all(16),
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(colors: [Colors.blue.shade900, Colors.blue.shade700]),
-                        borderRadius: BorderRadius.circular(16),
+                
+                                // --- PESTAÑA 1: RESUMEN ---
+                SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      Container(
+                        margin: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: [Colors.blue.shade900, Colors.blue.shade700]),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Column(
+                          children: [
+                            const Text('BALANCE TOTAL', style: TextStyle(color: Colors.white70, fontSize: 14, letterSpacing: 1.5)),
+                            const SizedBox(height: 8),
+                            Text('\$${_resumen?['balance']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 16),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: [
+                                Column(children: [const Text('INGRESOS', style: TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['ingresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
+                                Container(width: 1, height: 40, color: Colors.white30),
+                                Column(children: [const Text('EGRESOS', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['egresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
+                              ],
+                            )
+                          ],
+                        ),
                       ),
-                      child: Column(
-                        children: [
-                          const Text('BALANCE TOTAL', style: TextStyle(color: Colors.white70, fontSize: 14, letterSpacing: 1.5)),
-                          const SizedBox(height: 8),
-                          Text('\$${_resumen?['balance']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceAround,
-                            children: [
-                              Column(children: [const Text('INGRESOS', style: TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['ingresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
-                              Container(width: 1, height: 40, color: Colors.white30),
-                              Column(children: [const Text('EGRESOS', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['egresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
-                            ],
-                          )
-                        ],
+                      
+                      // DESGLOSE DE INGRESOS
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Row(
+                          children: [
+                            Expanded(child: _buildMiniCard('Efectivo', _resumen?['efectivo'] ?? 0, Colors.green)),
+                            const SizedBox(width: 8),
+                            Expanded(child: _buildMiniCard('Transf.', _resumen?['transferencia'] ?? 0, Colors.blue)),
+                            const SizedBox(width: 8),
+                            Expanded(child: _buildMiniCard('Créditos', _resumen?['credito'] ?? 0, Colors.orange)),
+                          ],
+                        ),
                       ),
-                    ),
-                    
-                    // DESGLOSE DE INGRESOS
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        children: [
-                          Expanded(child: _buildMiniCard('Efectivo', _resumen?['efectivo'] ?? 0, Colors.green)),
-                          const SizedBox(width: 8),
-                          Expanded(child: _buildMiniCard('Transf.', _resumen?['transferencia'] ?? 0, Colors.blue)),
-                          const SizedBox(width: 8),
-                          Expanded(child: _buildMiniCard('Créditos', _resumen?['credito'] ?? 0, Colors.orange)),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
+                      const SizedBox(height: 16),
 
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Últimos Gastos', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                          TextButton.icon(onPressed: _mostrarDialogoGasto, icon: const Icon(Icons.add_circle, color: Colors.orange), label: const Text('Nuevo Gasto', style: TextStyle(color: Colors.orange)))
-                        ],
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Últimos Gastos', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                            TextButton.icon(onPressed: _mostrarDialogoGasto, icon: const Icon(Icons.add_circle, color: Colors.orange), label: const Text('Nuevo Gasto', style: TextStyle(color: Colors.orange)))
+                          ],
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: (_resumen?['historial_gastos'] as List?)?.isEmpty ?? true
-                          ? const Center(child: Text('No hay gastos registrados', style: TextStyle(color: Colors.grey)))
+                      
+                      // LISTA DE GASTOS (Sin el Expanded, con shrinkWrap)
+                      (_resumen?['historial_gastos'] as List?)?.isEmpty ?? true
+                          ? const Padding(
+                              padding: EdgeInsets.all(32),
+                              child: Center(child: Text('No hay gastos registrados', style: TextStyle(color: Colors.grey))),
+                            )
                           : ListView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
                               padding: const EdgeInsets.symmetric(horizontal: 16),
                               itemCount: (_resumen!['historial_gastos'] as List).length,
                               itemBuilder: (context, index) {
                                 final g = _resumen!['historial_gastos'][index];
-                                return Card(
+                                
+  return Card(
                                   elevation: 1,
                                   margin: const EdgeInsets.only(bottom: 8),
                                   child: ListTile(
                                     leading: CircleAvatar(backgroundColor: Colors.red.shade50, child: const Icon(Icons.money_off, color: Colors.red)),
                                     title: Text(g['descripcion'], style: const TextStyle(fontWeight: FontWeight.bold)),
-                                    subtitle: Text(g['fecha'], style: const TextStyle(fontSize: 12)),
-                                    trailing: Text('-\$${g['monto'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
+                                    subtitle: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(g['fecha'], style: const TextStyle(fontSize: 12)),
+                                        Text('Mensajero: ${g['asignado_a']}', style: const TextStyle(fontSize: 11, color: Colors.blueGrey, fontWeight: FontWeight.bold)),
+                                      ],
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text('-\$${g['monto'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
+                                        if (g['foto_recibo'] != null) ...[
+                                          const SizedBox(width: 8),
+                                          IconButton(
+                                            icon: const Icon(Icons.receipt, color: Colors.blue),
+                                            onPressed: () => _mostrarFoto(g['foto_recibo'], 'Recibo de Gasto'),
+                                            )
+                                        ]
+                                      ],
+                                    ),
                                   ),
                                 );
                               },
                             ),
-                    )
-                  ],
-                ),
+                    ],
+                  ),
+                ), // <-- AQUÍ CIERRA EL SINGLECHILDSCROLLVIEW
 
-                // --- PESTAÑA 2: LIQUIDACIÓN (Traída de Ajustes) ---
+
+                // --- PESTAÑA 2: LIQUIDACIÓN ---
                 SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
                   child: Column(
@@ -3105,7 +3165,7 @@ class _GestionMensajerosScreenState extends State<GestionMensajerosScreen> {
   }
 }
 
-// ==========================================
+// // ==========================================
 // PANTALLA 12: GESTIÓN DE PERSONAL (RRHH)
 // ==========================================
 class GestionPersonalScreen extends StatefulWidget {
@@ -3189,6 +3249,47 @@ class _GestionPersonalScreenState extends State<GestionPersonalScreen> {
     );
   }
 
+  // AQUÍ ESTÁ LA FUNCIÓN QUE FALTABA
+  void _mostrarDialogoPassword(dynamic usuario) {
+    final passController = TextEditingController();
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Resetear contraseña de ${usuario['username']}'),
+          content: TextField(
+            controller: passController,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: 'Nueva contraseña', prefixIcon: Icon(Icons.lock)),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                if (passController.text.length < 6) return;
+                setDialogState(() => isSaving = true);
+                try {
+                  await Api.put('/api/v1/usuarios/${usuario['id']}/reset-password', {
+                    "nueva_password": passController.text.trim()
+                  });
+                  if (!mounted) return;
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Contraseña actualizada con éxito'), backgroundColor: Colors.green));
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
+              },
+              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Cambiar'),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -3220,14 +3321,272 @@ class _GestionPersonalScreenState extends State<GestionPersonalScreen> {
                   ),
                   title: Text(u['username'], style: const TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: Text('${u['rol']} | ${u['telefono'] ?? 'Sin teléfono'}'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.edit, color: Colors.blue),
-                    onPressed: () => _mostrarDialogoEdicion(u),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.vpn_key, color: Colors.orange),
+                        tooltip: 'Resetear Contraseña',
+                        onPressed: () => _mostrarDialogoPassword(u),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.edit, color: Colors.blue),
+                        onPressed: () => _mostrarDialogoEdicion(u),
+                      ),
+                    ],
                   ),
                 ),
               );
             },
           ),
+    );
+  }
+}
+// ==========================================
+// PANTALLA 13: TRASLADOS DE INVENTARIO
+// ==========================================
+class TrasladoScreen extends StatefulWidget {
+  const TrasladoScreen({super.key});
+  @override
+  State<TrasladoScreen> createState() => _TrasladoScreenState();
+}
+
+class _TrasladoScreenState extends State<TrasladoScreen> {
+  List<dynamic> _ubicaciones = [];
+  List<dynamic> _inventario = [];
+  bool _isLoading = false;
+
+  int? _ubicacionOrigenId;
+  int? _ubicacionDestinoId;
+  
+  String? _marcaEntrega;
+  int? _pipetaEntregaId;
+  int _cantidadEntrega = 1;
+
+  String? _marcaRecibe;
+  int? _pipetaRecibeId;
+  int _cantidadRecibe = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargarUbicaciones();
+  }
+
+  Future<void> _cargarUbicaciones() async {
+    setState(() => _isLoading = true);
+    try {
+      _ubicaciones = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      if (_ubicaciones.isNotEmpty) {
+        _ubicacionOrigenId = _ubicaciones[0]['id'];
+        if (_ubicaciones.length > 1) _ubicacionDestinoId = _ubicaciones[1]['id'];
+      }
+      await _cargarInventario();
+    } catch (e) {
+      debugPrint('Error ubicaciones: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _cargarInventario() async {
+    if (_ubicacionOrigenId == null) return;
+    setState(() => _isLoading = true);
+    try {
+      _inventario = await Api.get('/api/v1/inventario/$_ubicacionOrigenId') as List<dynamic>;
+      setState(() {
+        _marcaEntrega = null; _pipetaEntregaId = null; _cantidadEntrega = 1;
+        _marcaRecibe = null; _pipetaRecibeId = null; _cantidadRecibe = 0;
+      });
+    } catch (e) {
+      debugPrint('Error inventario: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _procesarTraslado() async {
+    if (_ubicacionOrigenId == null || _ubicacionDestinoId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes seleccionar origen y destino'), backgroundColor: Colors.red));
+      return;
+    }
+    if (_pipetaEntregaId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes seleccionar el cilindro a enviar'), backgroundColor: Colors.red));
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      List<Map<String, dynamic>> detalles = [];
+      if (_pipetaEntregaId != null && _cantidadEntrega > 0) {
+        detalles.add({"tipo_pipeta_id": _pipetaEntregaId, "llenos_entregados": _cantidadEntrega, "vacios_recibidos": 0});
+      }
+      if (_pipetaRecibeId != null && _cantidadRecibe > 0) {
+        detalles.add({"tipo_pipeta_id": _pipetaRecibeId, "llenos_entregados": 0, "vacios_recibidos": _cantidadRecibe});
+      }
+
+      await Api.post('/api/v1/movimientos/traslado', {
+        "ubicacion_origen_id": _ubicacionOrigenId,
+        "ubicacion_destino_id": _ubicacionDestinoId,
+        "detalles": detalles
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Traslado registrado con éxito'), backgroundColor: Colors.green));
+      Navigator.pop(context); // Volver al tablero
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  List<String> get _marcasDisponibles {
+    final marcas = _inventario.map((e) => e['marca'] as String? ?? 'Otras').toSet().toList();
+    marcas.sort();
+    return marcas;
+  }
+
+  List<dynamic> _getPipetasPorMarca(String? marca) {
+    if (marca == null) return [];
+    return _inventario.where((e) => e['marca'] == marca).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Traslado entre Bodegas'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Card(
+                    elevation: 2,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        children: [
+                          DropdownButtonFormField<int>(
+                            initialValue: _ubicacionOrigenId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Origen', prefixIcon: Icon(Icons.location_on)),
+                            items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text(u['codigo']))).toList(),
+                            onChanged: (v) { setState(() => _ubicacionOrigenId = v); _cargarInventario(); },
+                          ),
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField<int>(
+                            initialValue: _ubicacionDestinoId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Destino', prefixIcon: Icon(Icons.arrow_forward)),
+                            items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text(u['codigo']))).toList(),
+                            onChanged: (v) => setState(() => _ubicacionDestinoId = v),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // ENVIAR
+                  Card(
+                    elevation: 2, color: Colors.green.shade50,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.green.shade300)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.arrow_upward, color: Colors.green.shade800),
+                              const SizedBox(width: 8),
+                              Text('ENVIAR A DESTINO', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(flex: 3, child: DropdownButtonFormField<String>(
+                                initialValue: _marcaEntrega, isExpanded: true, decoration: const InputDecoration(labelText: 'Marca'),
+                                items: _marcasDisponibles.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))).toList(),
+                                onChanged: (v) => setState(() { _marcaEntrega = v; _pipetaEntregaId = null; }),
+                              )),
+                              const SizedBox(width: 8),
+                              Expanded(flex: 3, child: DropdownButtonFormField<int>(
+                                initialValue: _pipetaEntregaId, isExpanded: true, decoration: const InputDecoration(labelText: 'Referencia'),
+                                items: _getPipetasPorMarca(_marcaEntrega).map((p) => DropdownMenuItem<int>(value: p['tipo_pipeta_id'], child: Text("${p['codigo']} (Stk: ${p['cantidad_llenos']})", style: const TextStyle(fontSize: 12)))).toList(),
+                                onChanged: _marcaEntrega == null ? null : (v) => setState(() => _pipetaEntregaId = v),
+                              )),
+                              const SizedBox(width: 8),
+                              Expanded(flex: 2, child: DropdownButtonFormField<int>(
+                                initialValue: _cantidadEntrega, isExpanded: true, decoration: const InputDecoration(labelText: 'Cant.'),
+                                items: List.generate(20, (i) => i + 1).map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
+                                onChanged: (v) => setState(() => _cantidadEntrega = v!),
+                              )),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // RECIBIR
+                  Card(
+                    elevation: 2, color: Colors.blue.shade50,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.blue.shade300)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.arrow_downward, color: Colors.blue.shade800),
+                              const SizedBox(width: 8),
+                              Text('RECIBIR EN ORIGEN (Vacíos)', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade800, fontSize: 13)),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(flex: 3, child: DropdownButtonFormField<String>(
+                                initialValue: _marcaRecibe, isExpanded: true, decoration: const InputDecoration(labelText: 'Marca'),
+                                items: _marcasDisponibles.map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))).toList(),
+                                onChanged: (v) => setState(() { _marcaRecibe = v; _pipetaRecibeId = null; }),
+                              )),
+                              const SizedBox(width: 8),
+                              Expanded(flex: 3, child: DropdownButtonFormField<int>(
+                                initialValue: _pipetaRecibeId, isExpanded: true, decoration: const InputDecoration(labelText: 'Referencia'),
+                                items: _getPipetasPorMarca(_marcaRecibe).map((p) => DropdownMenuItem<int>(value: p['tipo_pipeta_id'], child: Text("${p['codigo']} (Stk: ${p['cantidad_vacios']})", style: const TextStyle(fontSize: 12)))).toList(),
+                                onChanged: _marcaRecibe == null ? null : (v) => setState(() => _pipetaRecibeId = v),
+                              )),
+                              const SizedBox(width: 8),
+                              Expanded(flex: 2, child: DropdownButtonFormField<int>(
+                                initialValue: _cantidadRecibe, isExpanded: true, decoration: const InputDecoration(labelText: 'Cant.'),
+                                items: List.generate(20, (i) => i).map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
+                                onChanged: (v) => setState(() => _cantidadRecibe = v!),
+                              )),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
+                  ElevatedButton.icon(
+                    onPressed: _procesarTraslado,
+                    icon: const Icon(Icons.local_shipping),
+                    label: const Text('PROCESAR TRASLADO'),
+                    style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 55), backgroundColor: Colors.orange, foregroundColor: Colors.white, textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }

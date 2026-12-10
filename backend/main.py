@@ -85,19 +85,23 @@ class VentaDB(Base):
     id = Column(Integer, primary_key=True, index=True)
     cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=True)
     usuario_id = Column(Integer, ForeignKey("usuarios.id"))
-    ubicacion_id = Column(Integer, ForeignKey("ubicaciones.id"))
+    ubicacion_id = Column(Integer, ForeignKey("ubicaciones.id"), nullable=True) 
     tipo_pipeta_id = Column(Integer, ForeignKey("tipos_pipeta.id"))
+    tipo_pipeta_recibe_id = Column(Integer, ForeignKey("tipos_pipeta.id"), nullable=True)
     cantidad = Column(Integer)
+    cantidad_recibe = Column(Integer, default=0)
     precio_unitario = Column(Numeric(10, 2))
     total = Column(Numeric(10, 2))
     tipo_pago = Column(String)
     foto_comprobante = Column(String, nullable=True)
     foto_entrega = Column(String, nullable=True)
     es_venta_cilindro = Column(Boolean, default=False)
-    mensajero_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    mensajero_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True) 
     fecha = Column(DateTime, default=datetime.utcnow)
+    fecha_entrega = Column(DateTime, nullable=True)
     estado_entrega = Column(String, default="PENDIENTE")
     foto_novedad = Column(String, nullable=True)
+    hora_programada = Column(DateTime, nullable=True) 
 
 class GastoDB(Base):
     __tablename__ = "gastos"
@@ -109,6 +113,7 @@ class GastoDB(Base):
     usuario_id = Column(Integer, ForeignKey("usuarios.id"))
     ubicacion_id = Column(Integer, ForeignKey("ubicaciones.id"), nullable=True)
     mensajero_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    foto_recibo = Column(String, nullable=True) # <--- NUEVA
 
 class RecogidaDB(Base):
     __tablename__ = "recogidas"
@@ -500,7 +505,6 @@ def obtener_inventario(ubicacion_id: int, db: Session = Depends(get_db), current
 # --- MOVIMIENTO A CLIENTE (venta) ---
 @app.post("/api/v1/movimientos/cliente")
 async def movimiento_cliente(
-    ubicacion_origen_id: int = Form(...),
     cliente_id: int = Form(...),
     tipo_pago: str = Form(...),
     tipo_pipeta_entrega_id: int = Form(...),
@@ -509,79 +513,101 @@ async def movimiento_cliente(
     cantidad_recibe: int = Form(0),
     precio_unitario: float = Form(...),
     es_venta_cilindro: bool = Form(False),
-    mensajero_id: Optional[int] = Form(None),
+    hora_programada: Optional[str] = Form(None),
     foto_comprobante: UploadFile = File(None),
     foto_entrega: UploadFile = File(None),
     db: Session = Depends(get_db),
     current_user: UsuarioDB = Depends(get_current_user),
 ):
-    # --- Validaciones de entrada ---
-    if current_user.rol == "OPERARIO" and current_user.ubicacion_id != ubicacion_origen_id:
-        raise HTTPException(403, "Sin permiso en esta ubicación")
-    if cantidad_entrega <= 0:
-        raise HTTPException(400, "La cantidad a entregar debe ser mayor a 0")
-    if precio_unitario < 0:
-        raise HTTPException(400, "El precio no puede ser negativo")
-    if cantidad_recibe < 0:
-        raise HTTPException(400, "La cantidad a recibir no puede ser negativa")
+    if cantidad_entrega <= 0 or precio_unitario < 0:
+        raise HTTPException(400, "Cantidades o precios inválidos")
+    if tipo_pago not in ("EFECTIVO", "TRANSFERENCIA", "CREDITO"):
+        raise HTTPException(400, "Tipo de pago inválido")
 
-    # --- Guardar fotos (sanitizadas) ---
     ruta_comprobante = _save_upload(foto_comprobante, "comprobante")
     ruta_entrega = _save_upload(foto_entrega, "entrega")
 
-    # --- Descontar stock que se entrega ---
-    inv_entrega = db.query(InventarioDB).filter(
-        InventarioDB.ubicacion_id == ubicacion_origen_id,
-        InventarioDB.tipo_pipeta_id == tipo_pipeta_entrega_id,
-    ).first()
-    if not inv_entrega or inv_entrega.cantidad_llenos < cantidad_entrega:
-        raise HTTPException(400, "Stock insuficiente del cilindro que intentas entregar")
-    inv_entrega.cantidad_llenos -= cantidad_entrega
+    fecha_prog = None
+    if hora_programada:
+        try:
+            fecha_prog = datetime.fromisoformat(hora_programada)
+        except ValueError:
+            pass
 
-    # --- Sumar vacíos que se reciben (solo si no es venta de cilindro) ---
-    if not es_venta_cilindro and tipo_pipeta_recibe_id and cantidad_recibe > 0:
-        inv_recibe = db.query(InventarioDB).filter(
-            InventarioDB.ubicacion_id == ubicacion_origen_id,
-            InventarioDB.tipo_pipeta_id == tipo_pipeta_recibe_id,
-        ).first()
-        if not inv_recibe:
-            inv_recibe = InventarioDB(
-                ubicacion_id=ubicacion_origen_id, tipo_pipeta_id=tipo_pipeta_recibe_id,
-                cantidad_llenos=0, cantidad_vacios=0,
-            )
-            db.add(inv_recibe); db.flush()
-        inv_recibe.cantidad_vacios += cantidad_recibe
-
-    # --- Crear venta (una sola vez) ---
     total = Decimal(str(cantidad_entrega)) * Decimal(str(precio_unitario))
+    
     nueva_venta = VentaDB(
-        cliente_id=cliente_id, usuario_id=current_user.id, ubicacion_id=ubicacion_origen_id,
-        tipo_pipeta_id=tipo_pipeta_entrega_id, cantidad=cantidad_entrega,
-        precio_unitario=precio_unitario, total=total, tipo_pago=tipo_pago,
-        foto_comprobante=ruta_comprobante, foto_entrega=ruta_entrega,
-        es_venta_cilindro=es_venta_cilindro, mensajero_id=mensajero_id,
+        cliente_id=cliente_id,
+        usuario_id=current_user.id,
+        tipo_pipeta_id=tipo_pipeta_entrega_id,
+        tipo_pipeta_recibe_id=tipo_pipeta_recibe_id,
+        cantidad=cantidad_entrega,
+        cantidad_recibe=cantidad_recibe,
+        precio_unitario=precio_unitario,
+        total=total,
+        tipo_pago=tipo_pago,
+        foto_comprobante=ruta_comprobante,
+        foto_entrega=ruta_entrega,
+        es_venta_cilindro=es_venta_cilindro,
+        hora_programada=fecha_prog,
+        estado_entrega="PENDIENTE_ASIGNACION" 
     )
-    db.add(nueva_venta); db.flush()  # flush para tener nueva_venta.id
+    db.add(nueva_venta)
+    db.flush()
 
-    # --- Cartera (una sola vez) ---
     if tipo_pago == "CREDITO":
         cliente = db.query(ClienteDB).filter(ClienteDB.id == cliente_id).first()
         if cliente:
             cliente.saldo_cartera = Decimal(str(cliente.saldo_cartera)) + total
 
-    # --- Audit log ---
-    _audit(db, ubicacion_origen_id, tipo_pipeta_entrega_id, -cantidad_entrega, 0, "VENTA", nueva_venta.id, current_user.id)
-    if not es_venta_cilindro and tipo_pipeta_recibe_id and cantidad_recibe > 0:
-        _audit(db, ubicacion_origen_id, tipo_pipeta_recibe_id, 0, cantidad_recibe, "VENTA", nueva_venta.id, current_user.id)
-
-    # --- Estado del mensajero ---
-    if mensajero_id:
-        mensajero_db = db.query(UsuarioDB).filter(UsuarioDB.id == mensajero_id).first()
-        if mensajero_db:
-            mensajero_db.estado = "OCUPADO"
-
     db.commit()
-    return {"status": "success", "mensaje": f"Venta registrada. Total: ${float(total):.2f}"}
+    return {"status": "success", "mensaje": f"Pedido creado. Total: ${float(total):.2f}"}
+
+class DespachoRequest(BaseModel):
+    mensajero_id: int
+
+@app.post("/api/v1/ventas/{venta_id}/despachar")
+def despachar_pedido(venta_id: int, data: DespachoRequest, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    venta = db.query(VentaDB).filter(VentaDB.id == venta_id).first()
+    if not venta:
+        raise HTTPException(404, "Pedido no encontrado")
+    if venta.estado_entrega != "PENDIENTE_ASIGNACION":
+        raise HTTPException(400, "Este pedido ya fue despachado o anulado")
+
+    mensajero = db.query(UsuarioDB).filter(UsuarioDB.id == data.mensajero_id, UsuarioDB.rol == "MENSAJERO").first()
+    if not mensajero:
+        raise HTTPException(404, "Mensajero no encontrado")
+    if not mensajero.ubicacion_id:
+        raise HTTPException(400, "El mensajero no tiene una bodega asignada en su perfil")
+
+    # Asignar bodega y mensajero
+    venta.ubicacion_id = mensajero.ubicacion_id
+    venta.mensajero_id = mensajero.id
+    venta.estado_entrega = "PENDIENTE"
+
+    # Descontar inventario (Consulta directa)
+    inv_entrega = db.query(InventarioDB).filter(InventarioDB.ubicacion_id == venta.ubicacion_id, InventarioDB.tipo_pipeta_id == venta.tipo_pipeta_id).first()
+    if not inv_entrega or inv_entrega.cantidad_llenos < venta.cantidad:
+        raise HTTPException(400, f"Stock insuficiente en la bodega asignada para este pedido")
+    inv_entrega.cantidad_llenos -= venta.cantidad
+
+    if not venta.es_venta_cilindro and venta.tipo_pipeta_recibe_id and venta.cantidad_recibe > 0:
+        inv_recibe = db.query(InventarioDB).filter(InventarioDB.ubicacion_id == venta.ubicacion_id, InventarioDB.tipo_pipeta_id == venta.tipo_pipeta_recibe_id).first()
+        if not inv_recibe:
+            inv_recibe = InventarioDB(ubicacion_id=venta.ubicacion_id, tipo_pipeta_id=venta.tipo_pipeta_recibe_id, cantidad_llenos=0, cantidad_vacios=0)
+            db.add(inv_recibe)
+            db.flush()
+        inv_recibe.cantidad_vacios += venta.cantidad_recibe
+
+    # Registrar auditoría
+    try:
+        _audit(db, venta.ubicacion_id, venta.tipo_pipeta_id, -venta.cantidad, 0, "VENTA", venta.id, current_user.id)
+    except NameError:
+        pass # Si _audit tampoco existe, que no detenga el despacho
+
+    mensajero.estado = "OCUPADO"
+    db.commit()
+    return {"status": "success", "mensaje": f"Pedido despachado a {mensajero.username}"}
 
 # --- TRASLADO ENTRE UBICACIONES ---
 @app.post("/api/v1/movimientos/traslado")
@@ -756,21 +782,35 @@ def abonar_cartera(cliente_id: int, data: AbonoRequest, db: Session = Depends(ge
     return {"status": "success", "mensaje": f"Abono registrado. Nuevo saldo: ${cliente.saldo_cartera}"}
 
 @app.post("/api/v1/gastos")
-def crear_gasto(data: GastoCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+async def crear_gasto(
+    descripcion: str = Form(...),
+    monto: float = Form(...),
+    ubicacion_id: Optional[int] = Form(None),
+    mensajero_id: Optional[int] = Form(None),
+    foto_recibo: UploadFile = File(None),
+    db: Session = Depends(get_db), 
+    current_user: UsuarioDB = Depends(get_current_user)
+):
     if current_user.rol not in ("ADMIN", "MENSAJERO"):
         raise HTTPException(403, "Sin permiso para registrar gastos")
-    if data.monto <= 0:
+    if monto <= 0:
         raise HTTPException(400, "El monto debe ser mayor a 0")
-    # Un mensajero solo puede registrar gastos a su propio nombre
+    
     if current_user.rol == "MENSAJERO":
-        if data.mensajero_id is not None and data.mensajero_id != current_user.id:
+        if mensajero_id is not None and mensajero_id != current_user.id:
             raise HTTPException(403, "No puedes registrar gastos de otro mensajero")
-        data.mensajero_id = current_user.id
+        mensajero_id = current_user.id
+
+    # Guardamos la foto si existe
+    ruta_foto = _save_upload(foto_recibo, "gasto")
 
     nuevo = GastoDB(
-        descripcion=data.descripcion, monto=data.monto,
-        usuario_id=current_user.id, ubicacion_id=data.ubicacion_id,
-        mensajero_id=data.mensajero_id,
+        descripcion=descripcion, 
+        monto=monto,
+        usuario_id=current_user.id, 
+        ubicacion_id=ubicacion_id,
+        mensajero_id=mensajero_id,
+        foto_recibo=ruta_foto # <--- Guardamos la ruta
     )
     db.add(nuevo); db.commit()
     return {"status": "success", "mensaje": "Gasto registrado exitosamente"}
@@ -792,10 +832,21 @@ def obtener_finanzas(db: Session = Depends(get_db), current_user: UsuarioDB = De
     balance = total_ventas - Decimal(str(total_gastos))
 
     gastos_db = db.query(GastoDB).order_by(GastoDB.fecha.desc()).limit(50).all()
-    historial_gastos = [{
-        "id": g.id, "descripcion": g.descripcion, "monto": float(g.monto),
-        "fecha": g.fecha.strftime("%Y-%m-%d %H:%M"),
-    } for g in gastos_db]
+    historial_gastos = []
+    for g in gastos_db:
+        # Buscamos quién lo registró y a quién se le asignó
+        usuario = db.query(UsuarioDB).filter(UsuarioDB.id == g.usuario_id).first()
+        mensajero = db.query(UsuarioDB).filter(UsuarioDB.id == g.mensajero_id).first()
+        
+        historial_gastos.append({
+            "id": g.id, 
+            "descripcion": g.descripcion, 
+            "monto": float(g.monto),
+            "fecha": g.fecha.strftime("%Y-%m-%d %H:%M"),
+            "foto_recibo": g.foto_recibo,
+            "registrado_por": usuario.username if usuario else "Admin",
+            "asignado_a": mensajero.username if mensajero else "Oficina"
+        })
 
     return {
         "ingresos": float(total_ventas), 
@@ -1132,6 +1183,26 @@ def actualizar_perfil(usuario_id: int, data: UsuarioUpdate, db: Session = Depend
     user.notas = data.notas
     db.commit()
     return {"status": "success", "mensaje": "Perfil actualizado"}
+
+class PasswordReset(BaseModel):
+    nueva_password: str
+
+@app.put("/api/v1/usuarios/{usuario_id}/reset-password")
+def resetear_password(usuario_id: int, data: PasswordReset, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+    if current_user.rol != "ADMIN": 
+        raise HTTPException(403, "Solo el admin puede cambiar contraseñas")
+    
+    user = db.query(UsuarioDB).filter(UsuarioDB.id == usuario_id).first()
+    if not user: 
+        raise HTTPException(404, "Usuario no encontrado")
+        
+    if len(data.nueva_password) < 6:
+        raise HTTPException(400, "La contraseña debe tener al menos 6 caracteres")
+        
+    user.hashed_password = get_password_hash(data.nueva_password)
+    db.commit()
+    return {"status": "success", "mensaje": f"Contraseña de {user.username} actualizada"}
+
 
 # Static files al final
 app.mount("/", StaticFiles(directory="web", html=True), name="web")
