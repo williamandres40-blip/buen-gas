@@ -619,7 +619,20 @@ def liberar_mensajero(usuario_id: int, db: Session = Depends(get_db), current_us
     return {"status": "success", "mensaje": f"{u.username} liberado"}
 
 @app.get("/api/v1/clientes")
-def listar_clientes(db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
+def listar_clientes(
+    q: Optional[str] = None,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: UsuarioDB = Depends(get_current_user),
+):
+    query = db.query(ClienteDB)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            (ClienteDB.nombre.ilike(like)) |
+            (ClienteDB.telefono.ilike(like))
+        )
+    clientes = query.order_by(ClienteDB.nombre).limit(200).all()
     return [{
         "id": c.id,
         "nombre": c.nombre,
@@ -628,9 +641,8 @@ def listar_clientes(db: Session = Depends(get_db), current_user: UsuarioDB = Dep
         "barrio": c.barrio,
         "saldo_cartera": float(c.saldo_cartera or 0),
         "es_distribuidor": c.es_distribuidor,
-        "observaciones": c.observaciones
-    } for c in db.query(ClienteDB).all()]
-
+        "observaciones": c.observaciones,
+    } for c in clientes]
    
 @app.post("/api/v1/clientes")
 def crear_cliente(data: ClienteCreate, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
