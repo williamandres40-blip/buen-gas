@@ -3495,17 +3495,41 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     );
   }
 
+Future<void> _actualizarPrecioVentaRuta(
+    int? pipetaId,
+    TextEditingController precioCtrl,
+    StateSetter setDialogState,
+) async {
+  if (pipetaId == null) return;
+  try {
+    final res = await Api.get(
+      '/api/v1/precios/pipeta/$pipetaId?tipo_venta=ruta',
+    ) as Map<String, dynamic>;
+    final precio = res['precio'];
+    if (precio != null) {
+      setDialogState(() {
+        precioCtrl.text = (precio as num).toStringAsFixed(0);
+      });
+    }
+  } catch (e) {
+    debugPrint('Error precio ruta: $e');
+  }
+}
 
-   void _mostrarDialogoVentaRuta() {
+    void _mostrarDialogoVentaRuta() {
     if (_ubicacionId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No tienes un vehículo asignado en tu perfil'), backgroundColor: Colors.red),
+        const SnackBar(
+            content: Text('No tienes un vehículo asignado en tu perfil'),
+            backgroundColor: Colors.red),
       );
       return;
     }
     if (_clientes.isEmpty || _pipetas.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cargando datos... intenta de nuevo en un momento'), backgroundColor: Colors.orange),
+        const SnackBar(
+            content: Text('Cargando datos... intenta de nuevo en un momento'),
+            backgroundColor: Colors.orange),
       );
       return;
     }
@@ -3533,7 +3557,8 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
             children: [
               Icon(Icons.point_of_sale, color: Colors.orange.shade700),
               const SizedBox(width: 8),
-              const Text('Venta en Ruta', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const Text('Venta en Ruta',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             ],
           ),
           content: SingleChildScrollView(
@@ -3542,22 +3567,38 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
               children: [
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Cliente ocasional / Venta de calle', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  title: const Text('Cliente ocasional / Venta de calle',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                   value: esClienteOcasional,
                   activeColor: Colors.orange,
                   onChanged: (v) => setDialogState(() => esClienteOcasional = v),
                 ),
                 if (!esClienteOcasional)
                   DropdownButtonFormField<int>(
-                    decoration: const InputDecoration(labelText: 'Cliente registrado', prefixIcon: Icon(Icons.person)),
-                    items: _clientes.map((c) => DropdownMenuItem<int>(value: c['id'], child: Text(c['nombre'], overflow: TextOverflow.ellipsis))).toList(),
+                    decoration: const InputDecoration(
+                        labelText: 'Cliente registrado',
+                        prefixIcon: Icon(Icons.person)),
+                    items: _clientes
+                        .map((c) => DropdownMenuItem<int>(
+                            value: c['id'],
+                            child: Text(c['nombre'],
+                                overflow: TextOverflow.ellipsis)))
+                        .toList(),
                     onChanged: (v) => setDialogState(() => clienteId = v),
                   ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
-                  decoration: const InputDecoration(labelText: 'Pipeta a entregar', prefixIcon: Icon(Icons.propane_tank)),
-                  items: _pipetas.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text(p['codigo']))).toList(),
-                  onChanged: (v) => setDialogState(() => pipetaEntregaId = v),
+                  decoration: const InputDecoration(
+                      labelText: 'Pipeta a entregar',
+                      prefixIcon: Icon(Icons.propane_tank)),
+                  items: _pipetas
+                      .map((p) => DropdownMenuItem<int>(
+                          value: p['id'], child: Text(p['codigo'])))
+                      .toList(),
+                  onChanged: (v) {
+                    setDialogState(() => pipetaEntregaId = v);
+                    _actualizarPrecioVentaRuta(v, precioCtrl, setDialogState);
+                  },
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -3566,7 +3607,8 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                       child: TextField(
                         controller: cantEntregaCtrl,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Cant. a entregar'),
+                        decoration:
+                            const InputDecoration(labelText: 'Cant. a entregar'),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -3574,7 +3616,8 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                       child: TextField(
                         controller: precioCtrl,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Precio Unit.', prefixText: '\$ '),
+                        decoration: const InputDecoration(
+                            labelText: 'Precio Unit.', prefixText: '\$ '),
                       ),
                     ),
                   ],
@@ -3582,134 +3625,183 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   initialValue: tipoPago,
-                  decoration: const InputDecoration(labelText: 'Tipo de pago', prefixIcon: Icon(Icons.payments)),
-                  items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  decoration: const InputDecoration(
+                      labelText: 'Tipo de pago',
+                      prefixIcon: Icon(Icons.payments)),
+                  items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO']
+                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                      .toList(),
                   onChanged: (v) => setDialogState(() => tipoPago = v!),
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('¿Recibió envase vacío?', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  title: const Text('¿Recibió envase vacío?',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                   value: recibioVacio,
                   activeColor: Colors.green,
-                  onChanged: ventaCilindro ? null : (v) => setDialogState(() => recibioVacio = v),
+                  onChanged: ventaCilindro
+                      ? null
+                      : (v) => setDialogState(() => recibioVacio = v),
                 ),
-               
                 if (recibioVacio) ...[
                   DropdownButtonFormField<int>(
-                    decoration: const InputDecoration(labelText: 'Referencia del vacío'),
-                    items: _pipetas.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text(p['codigo']))).toList(),
+                    decoration: const InputDecoration(
+                        labelText: 'Referencia del vacío'),
+                    items: _pipetas
+                        .map((p) => DropdownMenuItem<int>(
+                            value: p['id'], child: Text(p['codigo'])))
+                        .toList(),
                     onChanged: (v) => setDialogState(() => pipetaRecibeId = v),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: cantRecibeCtrl,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Cantidad de vacíos recibida'),
+                    decoration: const InputDecoration(
+                        labelText: 'Cantidad de vacíos recibida'),
                   ),
                 ],
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Venta de Cilindro (No recibe envase)', style: TextStyle(fontSize: 13)),
+                  title: const Text('Venta de Cilindro (No recibe envase)',
+                      style: TextStyle(fontSize: 13)),
                   value: ventaCilindro,
                   onChanged: (v) => setDialogState(() {
                     ventaCilindro = v!;
                     if (ventaCilindro) {
                       recibioVacio = false;
-                  
                     }
                   }),
                 ),
                 if (tipoPago == 'TRANSFERENCIA') ...[
-  const SizedBox(height: 12),
-  PhotoThumb(
-    file: fotoComprobante,
-    label: 'Foto del comprobante',
-    onTap: () async {
-      final img = await pickImageWithChoice(context);
-      if (img != null) setDialogState(() => fotoComprobante = img);
-    },
-  ),
-],
+                  const SizedBox(height: 12),
+                  PhotoThumb(
+                    file: fotoComprobante,
+                    label: 'Foto del comprobante',
+                    onTap: () async {
+                      final img = await pickImageWithChoice(context);
+                      if (img != null) {
+                        setDialogState(() => fotoComprobante = img);
+                      }
+                    },
+                  ),
+                ],
               ],
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancelar')),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
-              onPressed: isSaving ? null : () async {
-                if ((!esClienteOcasional && clienteId == null) || pipetaEntregaId == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(esClienteOcasional ? 'Selecciona la pipeta a entregar' : 'Selecciona cliente y pipeta'),
-                      backgroundColor: Colors.orange,
-                    ),
-                  );
-                  return;
-                }
-                if (recibioVacio && pipetaRecibeId == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Selecciona qué pipeta vacía recibiste'), backgroundColor: Colors.orange));
-                  return;
-                }
-if (tipoPago == 'TRANSFERENCIA' && fotoComprobante == null) {
-  ScaffoldMessenger.of(context).showSnackBar(
-    const SnackBar(
-      content: Text('Debes subir la foto del comprobante'),
-      backgroundColor: Colors.orange,
-    ),
-  );
-  return;
-}
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange,
+                  foregroundColor: Colors.white),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      if ((!esClienteOcasional && clienteId == null) ||
+                          pipetaEntregaId == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(esClienteOcasional
+                                ? 'Selecciona la pipeta a entregar'
+                                : 'Selecciona cliente y pipeta'),
+                            backgroundColor: Colors.orange,
+                          ),
+                        );
+                        return;
+                      }
+                      if (recibioVacio && pipetaRecibeId == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                            content: Text(
+                                'Selecciona qué pipeta vacía recibiste'),
+                            backgroundColor: Colors.orange));
+                        return;
+                      }
+                      if (tipoPago == 'TRANSFERENCIA' &&
+                          fotoComprobante == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('Debes subir la foto del comprobante'),
+                          backgroundColor: Colors.orange,
+                        ));
+                        return;
+                      }
 
-                setDialogState(() => isSaving = true);
-                try {
-                  var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/mensajero/venta_ruta')));
-                  final prefs = await SharedPreferences.getInstance();
-                  request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
+                      setDialogState(() => isSaving = true);
+                      try {
+                        var request = http.MultipartRequest(
+                            'POST',
+                            Uri.parse(ApiConfig.url(
+                                '/api/v1/mensajero/venta_ruta')));
+                        final prefs = await SharedPreferences.getInstance();
+                        request.headers['Authorization'] =
+                            'Bearer ${prefs.getString('token') ?? ''}';
 
-                  if (!esClienteOcasional && clienteId != null) {
-                    request.fields['cliente_id'] = clienteId.toString();
-                  }
-                  request.fields['tipo_pago'] = tipoPago;
-                  request.fields['tipo_pipeta_entrega_id'] = pipetaEntregaId.toString();
-                  request.fields['cantidad_entrega'] = cantEntregaCtrl.text;
-                  request.fields['precio_unitario'] = precioCtrl.text;
-                  request.fields['es_venta_cilindro'] = ventaCilindro.toString();
-                  request.fields['cantidad_recibe'] = recibioVacio ? cantRecibeCtrl.text : '0';
-                  if (recibioVacio && pipetaRecibeId != null) {
-                    request.fields['tipo_pipeta_recibe_id'] = pipetaRecibeId.toString();
-                  }
+                        if (!esClienteOcasional && clienteId != null) {
+                          request.fields['cliente_id'] = clienteId.toString();
+                        }
+                        request.fields['tipo_pago'] = tipoPago;
+                        request.fields['tipo_pipeta_entrega_id'] =
+                            pipetaEntregaId.toString();
+                        request.fields['cantidad_entrega'] =
+                            cantEntregaCtrl.text;
+                        request.fields['precio_unitario'] = precioCtrl.text;
+                        request.fields['es_venta_cilindro'] =
+                            ventaCilindro.toString();
+                        request.fields['cantidad_recibe'] =
+                            recibioVacio ? cantRecibeCtrl.text : '0';
+                        if (recibioVacio && pipetaRecibeId != null) {
+                          request.fields['tipo_pipeta_recibe_id'] =
+                              pipetaRecibeId.toString();
+                        }
 
-if (fotoComprobante != null) {
-  final bytes = await fotoComprobante!.readAsBytes();
-  request.files.add(http.MultipartFile.fromBytes(
-    'foto_comprobante',
-    bytes,
-    filename: fotoComprobante!.name,
-  ));
-}
-                  var streamedResponse = await request.send();
-                  var response = await http.Response.fromStream(streamedResponse);
+                        if (fotoComprobante != null) {
+                          final bytes = await fotoComprobante!.readAsBytes();
+                          request.files.add(http.MultipartFile.fromBytes(
+                            'foto_comprobante',
+                            bytes,
+                            filename: fotoComprobante!.name,
+                          ));
+                        }
 
-                  if (response.statusCode == 200) {
-                    if (!mounted) return;
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('¡Venta en ruta registrada!'), backgroundColor: Colors.green));
-                    _cargarDatosCarro();
-                    _cargarHistorial();
-                    _cargarLiquidacion();
-                  } else {
-                    final body = jsonDecode(response.body);
-                    throw Exception(body['detail'] ?? 'Error al registrar venta');
-                  }
-                } catch (e) {
-                  setDialogState(() => isSaving = false);
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
-                }
-              },
+                        var streamedResponse = await request.send();
+                        var response =
+                            await http.Response.fromStream(streamedResponse);
+
+                        if (response.statusCode == 200) {
+                          if (!mounted) return;
+                          Navigator.pop(context);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content:
+                                      Text('¡Venta en ruta registrada!'),
+                                  backgroundColor: Colors.green));
+                          _cargarDatosCarro();
+                          _cargarHistorial();
+                          _cargarLiquidacion();
+                        } else {
+                          final body = jsonDecode(response.body);
+                          throw Exception(
+                              body['detail'] ?? 'Error al registrar venta');
+                        }
+                      } catch (e) {
+                        setDialogState(() => isSaving = false);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                  content: Text('Error: $e'),
+                                  backgroundColor: Colors.red));
+                        }
+                      }
+                    },
               child: isSaving
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
                   : const Text('Registrar Venta'),
             ),
           ],
