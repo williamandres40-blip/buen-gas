@@ -1084,65 +1084,79 @@ async def crear_gasto(
 
 @app.get("/api/v1/finanzas")
 def obtener_finanzas(
-    desde: Optional[str] = None, 
-    hasta: Optional[str] = None, 
-    db: Session = Depends(get_db), 
-    current_user: UsuarioDB = Depends(get_current_user)
+    desde: Optional[str] = None,
+    hasta: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: UsuarioDB = Depends(get_current_user),
 ):
-    if current_user.rol != "ADMIN":
-        raise HTTPException(403, "Solo admin")
-    
-    q_ventas = db.query(VentaDB).filter(VentaDB.estado_entrega.notin_(["NOVEDAD", "ANULADA"]))
-    q_gastos = db.query(GastoDB)
+    hoy_local = datetime.now(BOGOTA_OFFSET).date()
+    fecha_ini = datetime.strptime(desde, "%Y-%m-%d").date() if desde else hoy_local
+    fecha_fin = datetime.strptime(hasta, "%Y-%m-%d").date() if hasta else fecha_ini
 
-    if desde:
-        try:
-            fecha_d = datetime.fromisoformat(desde)
-            q_ventas = q_ventas.filter(VentaDB.fecha >= fecha_d)
-            q_gastos = q_gastos.filter(GastoDB.fecha >= fecha_d)
-        except ValueError: pass
-    if hasta:
-        try:
-            fecha_h = datetime.fromisoformat(hasta)
-            q_ventas = q_ventas.filter(VentaDB.fecha <= fecha_h)
-            q_gastos = q_gastos.filter(GastoDB.fecha <= fecha_h)
-        except ValueError: pass
+    inicio = datetime.combine(fecha_ini, datetime.min.time())
+    fin = datetime.combine(fecha_fin, datetime.max.time())
 
-    ventas_validas = q_ventas.all()
-    total_ventas = sum((Decimal(str(v.total)) for v in ventas_validas), Decimal("0"))
-    total_efectivo = sum((Decimal(str(v.total)) for v in ventas_validas if v.tipo_pago == "EFECTIVO"), Decimal("0"))
-    total_transferencia = sum((Decimal(str(v.total)) for v in ventas_validas if v.tipo_pago == "TRANSFERENCIA"), Decimal("0"))
-    total_credito = sum((Decimal(str(v.total)) for v in ventas_validas if v.tipo_pago == "CREDITO"), Decimal("0"))
+    # VENTAS en el rango
+    ventas_q = db.query(VentaDB).filter(
+        VentaDB.fecha >= inicio, VentaDB.fecha <= fin,
+        VentaDB.estado_entrega.notin_(["ANULADA", "NOVEDAD"]),
+    ).all()
+    total_ventas = sum(float(v.total) for v in ventas_q)
+    total_efectivo = sum(float(v.total) for v in ventas_q if v.tipo_pago == "EFECTIVO")
+    total_transferencia = sum(float(v.total) for v in ventas_q if v.tipo_pago == "TRANSFERENCIA")
+    total_credito = sum(float(v.total) for v in ventas_q if v.tipo_pago == "CREDITO")
 
-    q_gastos_personal = q_gastos.filter(GastoDB.origen != "EMPRESA")
-    q_gastos_empresa = q_gastos.filter(GastoDB.origen == "EMPRESA")
+    # ABONOS en el rango
+    abonos_q = db.query(AbonoClienteDB).filter(
+        AbonoClienteDB.fecha >= inicio, AbonoClienteDB.fecha <= fin,
+    ).all()
+    total_abonos = sum(float(a.monto) for a in abonos_q)
+    total_abonos_efectivo = sum(float(a.monto) for a in abonos_q if a.metodo_pago == "EFECTIVO")
+    total_abonos_transferencia = sum(float(a.monto) for a in abonos_q if a.metodo_pago == "TRANSFERENCIA")
 
-    total_gastos_personal = sum((Decimal(str(g.monto)) for g in q_gastos_personal.all()), Decimal("0"))
-    total_gastos_empresa = sum((Decimal(str(g.monto)) for g in q_gastos_empresa.all()), Decimal("0"))
-    total_gastos = total_gastos_personal + total_gastos_empresa
-    balance = total_ventas - total_gastos
+    # GASTOS en el rango (solo aprobados)
+    gastos_q = db.query(GastoDB).filter(
+        GastoDB.fecha >= inicio, GastoDB.fecha <= fin,
+        GastoDB.aprobado == True,
+    ).all()
+    total_gastos = sum(float(g.monto) for g in gastos_q)
+    total_gastos_personal = sum(float(g.monto) for g in gastos_q if (g.origen or "PERSONAL") == "PERSONAL")
+    total_gastos_empresa = sum(float(g.monto) for g in gastos_q if (g.origen or "PERSONAL") == "EMPRESA")
 
-    gastos_db = q_gastos.order_by(GastoDB.fecha.desc()).limit(50).all()
+    # COMPRAS en el rango (salen de caja, reducen el balance)
+    compras_q = db.query(CompraDB).filter(
+        CompraDB.fecha >= inicio, CompraDB.fecha <= fin,
+    ).all()
+    total_compras = sum(float(c.total) for c in compras_q)
+
+    ingresos = total_ventas + total_abonos
+    egresos = total_gastos + total_compras
+    balance = ingresos - egresos
+
+    # Historial de gastos (para mostrar en la lista)
     historial_gastos = [{
-        "id": g.id, 
-        "descripcion": g.descripcion, 
+        "id": g.id,
+        "descripcion": g.descripcion,
         "monto": float(g.monto),
         "fecha": g.fecha.strftime("%Y-%m-%d %H:%M"),
+        "aprobado": g.aprobado,
+        "origen": g.origen,
+        "asignado_a": (g.usuario.username if g.usuario else "N/A"),
         "foto_recibo": g.foto_recibo,
-        "asignado_a": db.query(UsuarioDB).filter(UsuarioDB.id == g.mensajero_id).first().username if g.mensajero_id else "Oficina",
-        "aprobado": g.aprobado
-    } for g in gastos_db] # <--- ESTO ES LO QUE FALTABAR
+    } for g in gastos_q]
 
     return {
-        "ingresos": float(total_ventas), 
-        "egresos": float(total_gastos),
-        "balance": float(balance), 
-        "efectivo": float(total_efectivo),
-        "transferencia": float(total_transferencia),
-        "credito": float(total_credito),
+        "desde": fecha_ini.strftime("%Y-%m-%d"),
+        "hasta": fecha_fin.strftime("%Y-%m-%d"),
+        "ingresos": ingresos,
+        "egresos": egresos,
+        "balance": balance,
+        "efectivo": total_efectivo + total_abonos_efectivo,
+        "transferencia": total_transferencia + total_abonos_transferencia,
+        "credito": total_credito,
+        "gastos_personal": total_gastos_personal,
+        "gastos_empresa": total_gastos_empresa,
         "historial_gastos": historial_gastos,
-        "egresos_personal": float(total_gastos_personal),
-        "egresos_empresa": float(total_gastos_empresa),
     }
 
 @app.get("/api/v1/finanzas/cuadre")

@@ -4239,6 +4239,14 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
   List<dynamic> _cuadresHistorial = [];
   bool _isLoadingCuadre = false;
 
+
+// Variables para Resumen
+DateTime _fechaResumenDesde = DateTime.now();
+DateTime _fechaResumenHasta = DateTime.now();
+String get _fechaResumenDesdeStr => "${_fechaResumenDesde.year}-${_fechaResumenDesde.month.toString().padLeft(2, '0')}-${_fechaResumenDesde.day.toString().padLeft(2, '0')}";
+String get _fechaResumenHastaStr => "${_fechaResumenHasta.year}-${_fechaResumenHasta.month.toString().padLeft(2, '0')}-${_fechaResumenHasta.day.toString().padLeft(2, '0')}";
+
+
   // Variables para Liquidación
   int? _mensajeroLiquidacionId;
   Map<String, dynamic>? _resultadoLiquidacion;
@@ -4279,17 +4287,59 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
     } catch (e) { debugPrint('Error viaticos admin: $e'); }
   }
 
-  Future<void> _cargarFinanzas() async {
-    setState(() => _isLoading = true);
-    try {
-      final res = await Api.get('/api/v1/finanzas');
-      setState(() => _resumen = res as Map<String, dynamic>);
-    } catch (e) {
-      debugPrint('Error finanzas: $e');
-    } finally {
-      setState(() => _isLoading = false);
+ Future<void> _cargarFinanzas() async {
+  setState(() => _isLoading = true);
+  Future<void> _seleccionarFechaResumen() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2030),
+      initialDateRange: DateTimeRange(
+        start: _fechaResumenDesde,
+        end: _fechaResumenHasta,
+      ),
+    );
+    if (picked != null) {
+      setState(() {
+        _fechaResumenDesde = picked.start;
+        _fechaResumenHasta = picked.end;
+      });
+      _cargarFinanzas();
     }
   }
+
+
+  try {
+    final res = await Api.get(
+      '/api/v1/finanzas?desde=$_fechaResumenDesdeStr&hasta=$_fechaResumenHastaStr'
+    );
+    setState(() => _resumen = res as Map<String, dynamic>);
+  } catch (e) {
+    debugPrint('Error finanzas: $e');
+  } finally {
+    setState(() => _isLoading = false);
+  }
+}
+
+  Future<void> _seleccionarFechaResumen() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2030),
+      initialDateRange: DateTimeRange(
+        start: _fechaResumenDesde,
+        end: _fechaResumenHasta,
+      ),
+    );
+    if (picked != null) {
+      setState(() {
+        _fechaResumenDesde = picked.start;
+        _fechaResumenHasta = picked.end;
+      });
+      _cargarFinanzas();
+    }
+  }
+
 
   Future<void> _cargarRecogidas() async {
     try {
@@ -4601,6 +4651,30 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                 SingleChildScrollView(
                   child: Column(
                     children: [
+                      Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+  child: InkWell(
+    onTap: _seleccionarFechaResumen,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.orange.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.orange.shade300),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            'Rango: $_fechaResumenDesdeStr → $_fechaResumenHastaStr',
+            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange),
+          ),
+          const Icon(Icons.calendar_today, color: Colors.orange),
+        ],
+      ),
+    ),
+  ),
+),
                       Container(
                         margin: const EdgeInsets.all(16),
                         padding: const EdgeInsets.all(20),
