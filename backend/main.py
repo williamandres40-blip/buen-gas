@@ -2265,6 +2265,7 @@ async def venta_ruta_mensajero(
     precio_cilindro: float = Form(0),
     es_venta_cilindro: bool = Form(False),
     recibio_vacio_ruta: bool = Form(False),
+    foto_comprobante: UploadFile = File(None),
     db: Session = Depends(get_db),
     current_user: UsuarioDB = Depends(get_current_user),
 ):
@@ -2317,6 +2318,7 @@ async def venta_ruta_mensajero(
 
     # 3. Crear la venta como ENTREGADO
     total = (Decimal(str(cantidad_entrega)) * Decimal(str(precio_unitario))) + Decimal(str(precio_cilindro))
+    ruta_foto = _save_upload(foto_comprobante, "comprobante") if foto_comprobante else None
     nueva_venta = VentaDB(
         cliente_id=cliente_id,
         usuario_id=current_user.id,
@@ -2335,6 +2337,7 @@ async def venta_ruta_mensajero(
         estado_entrega="ENTREGADO",
         fecha_entrega=datetime.utcnow(),
         recibio_vacio_ruta=recibio_vacio_ruta,
+        foto_comprobante=ruta_foto,
     )
     db.add(nueva_venta)
     db.flush()
