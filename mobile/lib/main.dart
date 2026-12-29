@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:convert';
@@ -8,6 +9,8 @@ import 'api_config.dart';
 import 'api_client.dart';
 import 'widgets/photo_preview.dart';
 import 'widgets/confirm_sale_modal.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
 
 
 
@@ -20,6 +23,19 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Buen Gas',
       debugShowCheckedModeBanner: false,
+
+ // --- NUEVO: CONFIGURACIÓN DE IDIOMA ---
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('es', 'CO'), // Español - Colombia
+      ],
+      locale: const Locale('es', 'CO'),
+      // --------------------------------------
+
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.orange),
         useMaterial3: true,
@@ -140,13 +156,24 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
     _nombre = prefs.getString('nombre') ?? 'Usuario';
     setState(() => _isLoading = false);
 
-    if (_rol == 'ADMIN') {
-      try {
-        final s = await Api.get('/api/v1/dashboard/resumen');
-        if (mounted) setState(() => _stats = s as Map<String, dynamic>);
-      } catch (_) {}
+   if (_rol == 'ADMIN') {
+  try {
+    final s = await Api.get('/api/v1/dashboard/resumen');
+    if (mounted) setState(() => _stats = s as Map<String, dynamic>);
+  } catch (e) {
+    debugPrint('ERROR dashboard resumen: $e');
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No se pudo cargar el resumen: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
+}
+}
+
 
   Future<void> _logout() async {
     final prefs = await SharedPreferences.getInstance();
@@ -157,7 +184,8 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
 
   List<Widget> _buildMenuItems() {
     List<Widget> items = [];
-    items.add(_menuCard('Registrar Movimiento', Icons.swap_horiz, Colors.orange, const MovimientoScreen()));
+    items.add(_menuCard('Pedidos', Icons.swap_horiz, Colors.orange, const MovimientoScreen()));
+    items.add(_menuCard('Mis Viáticos', Icons.request_quote, Colors.indigo, const MisViaticosScreen()));
     items.add(_menuCard('Tablero de Inventario', Icons.dashboard, Colors.blue, const InventarioTableroScreen()));
 
     if (_rol == 'ADMIN') {
@@ -165,7 +193,14 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
       items.add(_menuCard('Clientes', Icons.people, Colors.purple, const ClientesScreen()));
       items.add(_menuCard('Finanzas', Icons.account_balance_wallet, Colors.teal, const FinanzasScreen()));
       items.add(_menuCard('Ajustes', Icons.settings, Colors.blueGrey, const AjustesScreen()));
-    }
+      items.add(_menuCard('Distribución Mayorista', Icons.local_shipping, Colors.deepOrange, const DistribucionRutasScreen()));
+      items.add(_menuCard('Matriz de Precios', Icons.price_change, Colors.purple, const MatrizPreciosScreen()));
+      items.add(_menuCard('Cuadres de Camión', Icons.fact_check, Colors.teal, const CuadresCamionScreen()));
+      items.add(_menuCard('Gastos Empresa', Icons.business_center, Colors.red, const GastosEmpresaScreen()));
+      items.add(_menuCard('Proveedores', Icons.local_shipping, Colors.brown, const ProveedoresScreen()));
+      items.add(_menuCard('Compras', Icons.shopping_cart_checkout, Colors.indigo, const ComprasScreen()));
+         }
+
     return items;
   }
 
@@ -222,6 +257,7 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
   Widget build(BuildContext context) {
     if (_isLoading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (_rol == 'MENSAJERO') return const MensajeroScreen();
+    if (_rol == 'BODEGUERO') return const DistribucionRutasScreen(); // <--- NUEVA LÍNEA
 
     final menuItems = _buildMenuItems();
 
@@ -247,9 +283,9 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
             if (_rol == 'ADMIN' && _stats != null) ...[
                             Row(
                 children: [
-                  _statCard('Ventas hoy', '\$${(_stats!['ventas_hoy'] as num).toStringAsFixed(0)}', Colors.green, Icons.attach_money),
-                  _statCard('En calle', '${_stats!['cilindros_en_calle']}', Colors.orange, Icons.local_shipping),
-                  _statCard('Con deuda', '${_stats!['clientes_con_deuda']}', Colors.red, Icons.warning_amber_rounded),
+                _statCard('Ventas hoy', formatPesos(_stats!['ventas_hoy']), Colors.green, Icons.attach_money),
+                _statCard('En calle', '${_stats!['cilindros_en_calle']}', Colors.orange, Icons.local_shipping),
+                _statCard('Con deuda', '${_stats!['clientes_con_deuda']}', Colors.red, Icons.warning_amber_rounded),
                 ],
               ),
               const SizedBox(height: 24),
@@ -300,11 +336,14 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
   int? _pipetaEntregaId;
   int _cantidadEntrega = 1;
 
-  String? _marcaRecibe;
+
   int? _pipetaRecibeId;
   int _cantidadRecibe = 1;
 
   final _precioController = TextEditingController(text: "50000");
+  final _cantidadRecibeController = TextEditingController(text: "1");
+  final _precioCilindroController = TextEditingController(text: "0");
+  final _observacionPedidoController = TextEditingController();
 
   List<dynamic> _pedidosPendientes = [];
   List<dynamic> _mensajeros = [];
@@ -315,6 +354,8 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     super.initState();
     _initData();
     _precioController.addListener(() => setState(() {}));
+    _precioCilindroController.addListener(() => setState(() {}));
+    _cantidadRecibeController.addListener(() => setState(() {}));
   }
 
   @override
@@ -350,7 +391,7 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     }
   }
 
-  void _abrirBuscadorClientes() {
+    void _abrirBuscadorClientes() {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -370,7 +411,21 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
               padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
-                  const Text('Buscar Cliente', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Buscar Cliente', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                      // BOTÓN DE + PARA CREAR CLIENTE
+                      IconButton(
+                        icon: const Icon(Icons.add_circle, color: Colors.orange, size: 30),
+                        onPressed: () {
+                          Navigator.pop(ctx); // Cierra el buscador
+                          _abrirDialogoCrearClienteRapido(); // Abre el formulario
+                        },
+                        tooltip: 'Crear nuevo cliente',
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 12),
                   TextField(
                     autofocus: true,
@@ -388,7 +443,7 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                   const SizedBox(height: 12),
                   Expanded(
                     child: filtrados.isEmpty
-                        ? const Center(child: Text('No se encontraron clientes'))
+                        ? const Center(child: Text('No se encontraron clientes. Usa el + para crearlo.'))
                         : ListView.builder(
                             itemCount: filtrados.length,
                             itemBuilder: (context, index) {
@@ -397,7 +452,9 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                                 child: ListTile(
                                   leading: const CircleAvatar(child: Icon(Icons.person)),
                                   title: Text(c['nombre'], style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  subtitle: Text("📞 ${c['telefono'] ?? 'Sin teléfono'} | 📍 ${c['direccion'] ?? 'Sin dirección'}"),
+                                  subtitle: Text(
+                                    "📞 ${c['telefono'] ?? 'Sin teléfono'} | 📍 ${c['direccion'] ?? 'Sin dirección'}${c['barrio'] != null && c['barrio'].toString().isNotEmpty ? ' - B/ ${c['barrio']}' : ''}"
+                                  ),
                                   onTap: () {
                                     setState(() => _clienteSeleccionado = c);
                                     Navigator.pop(ctx);
@@ -413,6 +470,134 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
           },
         );
       },
+    );
+  }
+
+      void _abrirDialogoCrearClienteRapido() {
+    final nomController = TextEditingController();
+    final telController = TextEditingController();
+    final dirController = TextEditingController();
+    final barrioController = TextEditingController();
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Encabezado con Ícono
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: Colors.orange.shade100,
+                        child: const Icon(Icons.person_add, color: Colors.orange),
+                      ),
+                      const SizedBox(width: 12),
+                      const Text('Nuevo Cliente', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  
+                  // Campos con Íconos
+                  TextField(
+                    controller: nomController, 
+                    decoration: const InputDecoration(
+                      labelText: 'Nombre Completo', 
+                      prefixIcon: Icon(Icons.person, color: Colors.grey),
+                      border: OutlineInputBorder(),
+                    )
+                  ),
+                  const SizedBox(height: 16),
+                  
+                  TextField(
+                    controller: telController, 
+                    keyboardType: TextInputType.phone, 
+                    decoration: const InputDecoration(
+                      labelText: 'Teléfono / Celular', 
+                      prefixIcon: Icon(Icons.phone, color: Colors.grey),
+                      border: OutlineInputBorder(),
+                    )
+                  ),
+                  const SizedBox(height: 16),
+                  
+                  TextField(
+                    controller: dirController, 
+                    decoration: const InputDecoration(
+                      labelText: 'Dirección (Calle/Carrera)', 
+                      prefixIcon: Icon(Icons.location_on, color: Colors.grey),
+                      border: OutlineInputBorder(),
+                    )
+                  ),
+                  const SizedBox(height: 16),
+                  
+                  TextField(
+                    controller: barrioController, 
+                    decoration: const InputDecoration(
+                      labelText: 'Barrio / Sector', 
+                      prefixIcon: Icon(Icons.map, color: Colors.grey),
+                      border: OutlineInputBorder(),
+                    )
+                  ),
+                  const SizedBox(height: 24),
+                  
+                  // Botones
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context), 
+                        child: const Text('Cancelar', style: TextStyle(color: Colors.grey))
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        onPressed: isSaving ? null : () async {
+                          if (nomController.text.isEmpty) return;
+                          setDialogState(() => isSaving = true);
+                          try {
+                            final nuevoCliente = await Api.post('/api/v1/clientes', {
+                              "nombre": nomController.text.trim(),
+                              "telefono": telController.text.trim(),
+                              "direccion": dirController.text.trim(),
+                              "barrio": barrioController.text.trim(),
+                            });
+                            
+                            if (!mounted) return;
+                            Navigator.pop(context); 
+                            
+                            _initData(); 
+                            setState(() => _clienteSeleccionado = nuevoCliente);
+                            
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cliente creado y seleccionado'), backgroundColor: Colors.green));
+                          } catch (e) {
+                            setDialogState(() => isSaving = false);
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                          }
+                        },
+                        child: isSaving 
+                          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) 
+                          : const Text('Guardar y Seleccionar', style: TextStyle(fontWeight: FontWeight.bold)),
+                      )
+                    ],
+                  )
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -453,8 +638,14 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
       request.fields['tipo_pago'] = _tipoPago;
       request.fields['tipo_pipeta_entrega_id'] = _pipetaEntregaId.toString();
       request.fields['cantidad_entrega'] = _cantidadEntrega.toString();
+      request.fields['cantidad_recibe'] = _esVentaCilindro ? "0" : _cantidadRecibeController.text;
       request.fields['precio_unitario'] = _precioController.text;
+      request.fields['observacion_pedido'] = _observacionPedidoController.text.trim();
       request.fields['es_venta_cilindro'] = _esVentaCilindro.toString();
+
+      if (_esVentaCilindro) {
+  request.fields['precio_cilindro'] = _precioCilindroController.text;
+}
 
       if (!_esVentaCilindro && _pipetaRecibeId != null && _cantidadRecibe > 0) {
         request.fields['tipo_pipeta_recibe_id'] = _pipetaRecibeId.toString();
@@ -468,8 +659,10 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
         final res = jsonDecode(response.body);
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['mensaje']), backgroundColor: Colors.green));
-        setState(() { 
-          _esVentaCilindro = false; _clienteSeleccionado = null;
+                setState(() {
+          _esVentaCilindro = false;
+          _clienteSeleccionado = null;
+          _precioCilindroController.text = "0";
         });
         _cargarPedidosPendientes();
       } else {
@@ -482,66 +675,213 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
     } finally { setState(() { _isLoading = false; }); }
   }
 
-  void _abrirDialogoDespacho(dynamic pedido) {
+    Future<int> _obtenerStockBodega(int ubicacionId, int? tipoPipetaId) async {
+    if (tipoPipetaId == null) return 0;
+    try {
+      final inv = await Api.get('/api/v1/inventario/$ubicacionId') as List<dynamic>;
+      for (var item in inv) {
+        if (item['tipo_pipeta_id'] == tipoPipetaId) {
+          return (item['cantidad_llenos'] as num).toInt();
+        }
+      }
+      return 0;
+    } catch (e) {
+      debugPrint('Error stock: $e');
+      return 0;
+    }
+  }
+
+      void _abrirDialogoDespacho(dynamic pedido) {
     int? mensajeroId;
+    int stockActual = -1; 
+    bool verificandoStock = false;
     
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          return AlertDialog(
-            title: Text('Despachar Pedido #${pedido['id']}'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Cliente: ${pedido['cliente']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                Text('${pedido['cantidad']}x ${pedido['pipeta']} - \$${pedido['total']}'),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<int>(
-                  decoration: const InputDecoration(labelText: 'Asignar Mensajero'),
-                  items: _mensajeros.where((m) => m['estado'] == 'DISPONIBLE').map((m) {
-                    final bodega = _ubicaciones.firstWhere((u) => u['id'] == m['ubicacion_id'], orElse: () => {'codigo': 'SIN BODEGA'});
-                    return DropdownMenuItem<int>(
-                      value: m['id'], 
-                      child: Text('${m['username']} (Bodega: ${bodega['codigo']})')
-                    );
-                  }).toList(),
-                  onChanged: (v) => setDialogState(() => mensajeroId = v),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-              ElevatedButton(
-                onPressed: mensajeroId == null ? null : () async {
-                  Navigator.pop(context);
-                  setState(() => _isLoading = true);
-                  try {
-                    await Api.post('/api/v1/ventas/${pedido['id']}/despachar', {"mensajero_id": mensajeroId});
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pedido despachado con éxito'), backgroundColor: Colors.green));
-                    _cargarPedidosPendientes(); 
-                    _initData(); 
-                  } catch (e) {
-                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
-                  } finally {
-                    setState(() => _isLoading = false);
-                  }
-                },
-                child: const Text('Despachar'),
+          return Dialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    backgroundColor: Colors.blue.shade100,
+                    radius: 30,
+                    child: Icon(Icons.local_shipping, color: Colors.blue.shade800, size: 30),
+                  ),
+                  const SizedBox(height: 16),
+                  Text('Despachar Pedido #${pedido['id']}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
+                  
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(8)),
+                    child: Column(
+                      children: [
+                        Row(children: [const Icon(Icons.person, size: 16, color: Colors.grey), const SizedBox(width: 8), Expanded(child: Text(pedido['cliente'], style: const TextStyle(fontWeight: FontWeight.bold)))]),
+                        const SizedBox(height: 8),
+                        Row(children: [const Icon(Icons.propane_tank, size: 16, color: Colors.grey), const SizedBox(width: 8), Text('${pedido['cantidad']}x ${pedido['pipeta']}')]),
+                        const SizedBox(height: 8),
+                        Row(children: [const Icon(Icons.payments, size: 16, color: Colors.grey), const SizedBox(width: 8), Text('\$${pedido['total'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))]),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  
+                  DropdownButtonFormField<int>(
+                    decoration: InputDecoration(
+                      labelText: 'Asignar Mensajero',
+                      prefixIcon: const Icon(Icons.delivery_dining),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    items: _mensajeros.where((m) => m['estado'] == 'DISPONIBLE').map((m) {
+                      final bodega = _ubicaciones.firstWhere((u) => u['id'] == m['ubicacion_id'], orElse: () => {'codigo': 'SIN BODEGA'});
+                      return DropdownMenuItem<int>(
+                        value: m['id'], 
+                        child: Text('${m['username']} (Bodega: ${bodega['codigo']})', style: const TextStyle(fontSize: 13))
+                      );
+                    }).toList(),
+                    onChanged: (v) {
+                      if (v == null) return;
+                      setDialogState(() { 
+                        mensajeroId = v; 
+                        verificandoStock = true;
+                      });
+                      
+                      final m = _mensajeros.firstWhere((m) => m['id'] == v);
+                      final ubiId = m['ubicacion_id'];
+                      final pipetaId = pedido['tipo_pipeta_id'];
+
+                      if (ubiId == null || pipetaId == null) {
+                        setDialogState(() {
+                          stockActual = 0;
+                          verificandoStock = false;
+                        });
+                        return;
+                      }
+
+                      _obtenerStockBodega(ubiId, pipetaId).then((stock) {
+                        if (context.mounted) {
+                          setDialogState(() {
+                            stockActual = stock;
+                            verificandoStock = false;
+                          });
+                        }
+                      });
+                    },
+                  ),
+                  
+                  if (verificandoStock)
+                    const Padding(
+                      padding: EdgeInsets.all(16.0),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else if (mensajeroId != null && stockActual != -1) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: stockActual >= pedido['cantidad'] ? Colors.green.shade50 : Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: stockActual >= pedido['cantidad'] ? Colors.green.shade300 : Colors.red.shade300),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            stockActual >= pedido['cantidad'] ? Icons.check_circle : Icons.warning_amber_rounded,
+                            color: stockActual >= pedido['cantidad'] ? Colors.green : Colors.red,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              stockActual >= pedido['cantidad'] 
+                                ? 'Stock suficiente en bodega ($stockActual disponibles).'
+                                : '¡No hay stock suficiente! La bodega solo tiene $stockActual cilindro(s).',
+                              style: TextStyle(
+                                color: stockActual >= pedido['cantidad'] ? Colors.green.shade800 : Colors.red.shade800,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 24),
+                  
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.blue,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: (mensajeroId == null || verificandoStock || stockActual < pedido['cantidad']) 
+                            ? null 
+                            : () async {
+                                Navigator.pop(context);
+                                setState(() => _isLoading = true);
+                                try {
+                                  await Api.post('/api/v1/ventas/${pedido['id']}/despachar', {"mensajero_id": mensajeroId});
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pedido despachado con éxito'), backgroundColor: Colors.green));
+                                  _cargarPedidosPendientes(); 
+                                  _initData(); 
+                                } catch (e) {
+                                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                                } finally {
+                                  setState(() => _isLoading = false);
+                                }
+                              },
+                          child: const Text('Despachar', style: TextStyle(fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ],
+                  )
+                ],
               ),
-            ],
+            ),
           );
         }
       ),
     );
   }
 
-  double get _totalVenta {
-    double precio = double.tryParse(_precioController.text) ?? 0;
-    return precio * _cantidadEntrega;
+    Future<void> _actualizarPrecioPorPipeta(int? pipetaId) async {
+    if (pipetaId == null) return;
+    try {
+      final res = await Api.get('/api/v1/precios/pipeta/$pipetaId?tipo_venta=cliente') as Map<String, dynamic>;
+      final precio = res['precio'];
+      if (precio != null && mounted) {
+        setState(() {
+          _precioController.text = (precio as num).toStringAsFixed(0);
+        });
+      }
+    } catch (e) {
+      debugPrint('Error precio matriz: $e');
+    }
   }
+
+  double get _totalVenta {
+  double precio = double.tryParse(_precioController.text) ?? 0;
+  double precioCilindro = double.tryParse(_precioCilindroController.text) ?? 0;
+  return (precio * _cantidadEntrega) + precioCilindro;
+}
 
   List<String> get _marcasDisponibles {
     final marcas = _inventario.map((e) => e['marca'] as String? ?? 'Otras').toSet().toList();
@@ -585,7 +925,7 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Movimientos'),
+          title: const Text('Pedidos'),
           backgroundColor: Colors.orange, foregroundColor: Colors.white,
           bottom: TabBar(
             onTap: (index) {
@@ -643,34 +983,36 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                       ),
                     ),
                   ),
-                  if (_clienteSeleccionado != null)
+                                    if (_clienteSeleccionado != null)
                     Container(
                       margin: const EdgeInsets.only(top: 8),
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
                         color: Colors.orange.shade50,
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: Colors.orange.shade200),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Row(
                         children: [
-                          // NUEVO DISEÑO ALINEADO PARA DIRECCIÓN
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(Icons.location_on, size: 16, color: Colors.orange),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  _clienteSeleccionado!['direccion'] ?? 'Sin dirección registrada', 
-                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.orange)
+                          // Dirección + Barrio
+                          Expanded(
+                            child: Row(
+                              children: [
+                                const Icon(Icons.location_on, size: 16, color: Colors.orange),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    // AQUÍ UNIMOS LA DIRECCIÓN Y EL BARRIO
+                                    '${_clienteSeleccionado!['direccion'] ?? 'Sin dirección'}${_clienteSeleccionado!['barrio'] != null && _clienteSeleccionado!['barrio'].toString().isNotEmpty ? ' - B/ ${_clienteSeleccionado!['barrio']}' : ''}', 
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.orange),
+                                    overflow: TextOverflow.ellipsis, 
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                          const SizedBox(height: 6),
-                          // NUEVO DISEÑO ALINEADO PARA TELÉFONO
+                          const SizedBox(width: 12),
+                          // Teléfono
                           Row(
                             children: [
                               const Icon(Icons.phone, size: 16, color: Colors.grey),
@@ -684,6 +1026,7 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                         ],
                       ),
                     ),
+
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     initialValue: _tipoPago, isExpanded: true, decoration: const InputDecoration(labelText: 'Pago', prefixIcon: Icon(Icons.payment)),
@@ -696,7 +1039,27 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
           ),
           const SizedBox(height: 12),
 
+
           Card(
+            elevation: 1,
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: TextField(
+                controller: _observacionPedidoController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Referencia / observación para el mensajero',
+                  prefixIcon: Icon(Icons.note_alt),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+          ),
+
+
+
+                    Card(
             elevation: 2, color: Colors.green.shade50,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Colors.green.shade300)),
             child: Padding(
@@ -716,34 +1079,81 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                     children: [
                       Expanded(flex: 3, child: _buildMarcaDropdown(value: _marcaEntrega, onChanged: (v) => setState(() { _marcaEntrega = v; _pipetaEntregaId = null; }))),
                       const SizedBox(width: 8),
-                      Expanded(flex: 3, child: _buildReferenciaDropdown(marca: _marcaEntrega, value: _pipetaEntregaId, onChanged: (v) => setState(() => _pipetaEntregaId = v))),
+                      Expanded(
+  flex: 3,
+  child: _buildReferenciaDropdown(
+    marca: _marcaEntrega,
+    value: _pipetaEntregaId,
+    onChanged: (v) {
+      setState(() => _pipetaEntregaId = v);
+      _actualizarPrecioPorPipeta(v);
+    },
+  ),
+),
                       const SizedBox(width: 8),
                       Expanded(flex: 2, child: _buildCantidadDropdown(value: _cantidadEntrega, onChanged: (v) => setState(() => _cantidadEntrega = v!))),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Row(
+                  
+                  // --- INICIO DEL CAMBIO ---
+                  Column(
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _precioController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(labelText: 'Precio Unit.', prefixText: '\$ '),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _precioController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(labelText: 'Precio Unit.', prefixText: '\$ '),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                            decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.green.shade400)),
+                            child: Text('\$${_totalVenta.toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade900, fontSize: 16)),
+                          ),
+                        ],
+                      ),
+                      
+                      // NUEVO CAMPO CONDICIONAL (Envase faltante)
+                                            if (_cantidadEntrega > _cantidadRecibe && !_esVentaCilindro)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: TextField(
+                            controller: _precioCilindroController,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: 'Cobro por envase faltante (${_cantidadEntrega - _cantidadRecibe})',
+                              prefixText: '\$ ',
+                              border: const OutlineInputBorder(),
+                              helperText: 'El cliente no devolvió ${_cantidadEntrega - _cantidadRecibe} envase(s).',
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                        decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.green.shade400)),
-                        child: Text('\$${_totalVenta.toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade900, fontSize: 16)),
-                      ),
+
+                      if (_esVentaCilindro)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: TextField(
+                            controller: _precioCilindroController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Precio del cilindro',
+                              prefixText: '\$ ',
+                              border: OutlineInputBorder(),
+                              helperText: 'Se suma al valor de la pipeta en la venta de cilindro',
+                            ),
+                          ),
+                        ),
                     ],
-                  )
+                  ),
+                  // --- FIN DEL CAMBIO ---
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 12),
 
           Card(
             elevation: 2, color: _esVentaCilindro ? Colors.grey.shade200 : Colors.blue.shade50,
@@ -757,23 +1167,32 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Icon(Icons.arrow_downward, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800),
-                          const SizedBox(width: 8),
-                          Text('RECIBIR DEL CLIENTE', style: TextStyle(fontWeight: FontWeight.bold, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800, fontSize: 13)),
-                        ],
+                               Row(
+                    children: [
+                      Icon(Icons.arrow_downward, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'SE RECIBE VACÍO',
+                          style: TextStyle(fontWeight: FontWeight.bold, color: _esVentaCilindro ? Colors.grey : Colors.blue.shade800),
+                        ),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(flex: 3, child: _buildMarcaDropdown(value: _marcaRecibe, onChanged: (v) => setState(() { _marcaRecibe = v; _pipetaRecibeId = null; }))),
-                          const SizedBox(width: 8),
-                          Expanded(flex: 3, child: _buildReferenciaDropdown(marca: _marcaRecibe, value: _pipetaRecibeId, onChanged: (v) => setState(() => _pipetaRecibeId = v))),
-                          const SizedBox(width: 8),
-                          Expanded(flex: 2, child: _buildCantidadDropdown(value: _cantidadRecibe, onChanged: (v) => setState(() => _cantidadRecibe = v!))),
-                        ],
+                      SizedBox(
+                        width: 80,
+                        child: TextField(
+                          controller: _cantidadRecibeController,
+                          enabled: !_esVentaCilindro,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.center,
+                          decoration: const InputDecoration(
+                            labelText: 'Cant.',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
                       ),
+                    ],
+                  ),
                     ],
                   ),
                 ),
@@ -927,7 +1346,7 @@ class _InventarioTableroScreenState extends State<InventarioTableroScreen> {
           IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarTablero),
         ],
       ),
-      
+
       body: _isLoading && _tablero.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
@@ -1116,22 +1535,57 @@ class HistorialVentasScreen extends StatefulWidget {
 class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
   List<dynamic> _ventas = [];
   bool _isLoading = false;
+  String _token = '';
+  DateTimeRange? _rangoFechas;
 
-  @override
-  void initState() { 
-    super.initState(); 
-    _cargarVentas(); 
+    @override
+  void initState() {
+    super.initState();
+    _cargarVentas();
+  }
+
+  Future<void> _initData() async {
+    final prefs = await SharedPreferences.getInstance();
+    _token = prefs.getString('token') ?? '';
+    _cargarVentas();
   }
 
   Future<void> _cargarVentas() async {
     setState(() => _isLoading = true);
     try {
-      final res = await Api.get('/api/v1/ventas');
-      setState(() => _ventas = res as List<dynamic>);
+      String url = '/api/v1/ventas';
+      if (_rangoFechas != null) {
+        final desde = _rangoFechas!.start.toIso8601String().split('T')[0];
+        final hasta = _rangoFechas!.end.add(const Duration(days: 1)).toIso8601String().split('T')[0];
+        url += '?desde=$desde&hasta=$hasta';
+      }
+      _ventas = await Api.get(url) as List<dynamic>;
+      setState(() {});
     } catch (e) { 
       debugPrint('Error ventas: $e'); 
     } finally { 
       setState(() => _isLoading = false); 
+    }
+  }
+
+  Future<void> _seleccionarFechas() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2030),
+      initialDateRange: _rangoFechas,
+      builder: (context, child) {
+        return Theme(
+          data: ThemeData.light().copyWith(
+            colorScheme: const ColorScheme.light(primary: Colors.orange),
+          ),
+          child: child!,
+        );
+      },
+    );
+    if (picked != null) {
+      setState(() => _rangoFechas = picked);
+      _cargarVentas();
     }
   }
 
@@ -1155,26 +1609,50 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
   }
 
   Future<void> _anularVenta(int ventaId) async {
+    String? motivoSeleccionado;
+    final motivos = [
+      'Cliente canceló el pedido',
+      'Dirección errada o no existe',
+      'Cliente no se encontraba en el lugar',
+      'Producto no disponible / falta stock',
+      'Error del operario al digitar',
+      'Otro motivo'
+    ];
+
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('¿Anular Venta?'),
-        content: const Text('Esta acción devolverá el inventario a la bodega y cancelará la deuda si era a crédito.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true), 
-            child: const Text('Sí, Anular', style: TextStyle(color: Colors.white))
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('¿Anular Venta?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Esta acción devolverá el inventario a la bodega y cancelará la deuda si era a crédito.'),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                decoration: const InputDecoration(labelText: 'Motivo de la anulación'),
+                items: motivos.map((m) => DropdownMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 13)))).toList(),
+                onChanged: (v) => setDialogState(() => motivoSeleccionado = v),
+              ),
+            ],
           ),
-        ],
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: motivoSeleccionado == null ? null : () => Navigator.pop(ctx, true), 
+              child: const Text('Sí, Anular', style: TextStyle(color: Colors.white))
+            ),
+          ],
+        ),
       ),
     );
 
     if (confirm != true) return;
 
     try {
-      await Api.post('/api/v1/ventas/$ventaId/anular', {});
+      await Api.post('/api/v1/ventas/$ventaId/anular', {"motivo": motivoSeleccionado});
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Venta anulada con éxito'), backgroundColor: Colors.green));
       _cargarVentas();
     } catch (e) {
@@ -1183,24 +1661,20 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
   }
 
   Future<void> _reasignarVenta(int ventaId) async {
-    // 1. Buscar mensajeros disponibles
     List<dynamic> mensajeros = [];
     try {
       final res = await Api.get('/api/v1/usuarios/mensajeros');
       mensajeros = (res as List<dynamic>).where((m) => m['estado'] == 'DISPONIBLE').toList();
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error al buscar mensajeros: $e'), backgroundColor: Colors.red));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error al buscar mensajeros: $e'), backgroundColor: Colors.red));
       return;
     }
 
     if (mensajeros.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay mensajeros disponibles en este momento'), backgroundColor: Colors.orange));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay mensajeros disponibles en este momento'), backgroundColor: Colors.orange));
       return;
     }
 
-    // 2. Mostrar modal para elegir
     int? selectedId = await showDialog<int>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1218,7 +1692,6 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
 
     if (selectedId == null) return;
 
-    // 3. Enviar al backend
     try {
       await Api.post('/api/v1/ventas/$ventaId/reasignar', {"mensajero_id": selectedId});
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Venta reasignada con éxito'), backgroundColor: Colors.green));
@@ -1233,6 +1706,7 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
       final estado = v['estado_entrega'] ?? 'PENDIENTE';
       if (filtroEstado == 'EN_RUTA') return estado == 'PENDIENTE';
       if (filtroEstado == 'ENTREGADA') return estado == 'ENTREGADO';
+      if (filtroEstado == 'VACIO_NOVEDAD') return estado == 'NOVEDAD_VACIO';
       if (filtroEstado == 'NOVEDAD') return estado == 'NOVEDAD';
       return true;
     }).toList();
@@ -1283,6 +1757,14 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
             badgeIcon = Icons.cancel;
           }
 
+          if (estado == 'NOVEDAD_VACIO') {
+            borderColor = Colors.deepOrange.shade400;
+            badgeColor = Colors.deepOrange;
+            badgeText = ' VACÍO NO RECIBIDO';
+            badgeIcon = Icons.warning_amber_rounded;
+          }
+
+
           return Card(
             elevation: 2,
             margin: const EdgeInsets.only(bottom: 10),
@@ -1312,6 +1794,16 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
                   ),
                   const Divider(),
                   Text(v['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  
+                  if (estado == 'ANULADA' && v['motivo_anulacion'] != null) ...[
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(4)),
+                      child: Text('Motivo: ${v['motivo_anulacion']}', style: const TextStyle(color: Colors.red, fontSize: 11, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -1331,14 +1823,12 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
                       if (esCilindro) Chip(label: const Text('Cilindro Nuevo', style: TextStyle(fontSize: 10)), backgroundColor: Colors.orange.shade100),
                       const Spacer(),
                       
-                      // BOTONES DE ACCIÓN (Admin)
                       if (estado == 'PENDIENTE' || estado == 'NOVEDAD')
                         IconButton(icon: const Icon(Icons.cancel, color: Colors.red), onPressed: () => _anularVenta(v['id']), tooltip: 'Anular Venta'),
                         
                       if (estado == 'NOVEDAD')
                         IconButton(icon: const Icon(Icons.person_add, color: Colors.orange), onPressed: () => _reasignarVenta(v['id']), tooltip: 'Reasignar Mensajero'),
 
-                      // BOTONES DE FOTOS
                       if (v['foto_comprobante'] != null)
                         IconButton(icon: const Icon(Icons.receipt, color: Colors.blue), onPressed: () => _mostrarFoto(v['foto_comprobante'], 'Comprobante'), tooltip: 'Ver Comprobante'),
                       
@@ -1361,13 +1851,26 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Historial de Ventas'), 
           backgroundColor: Colors.orange, 
           foregroundColor: Colors.white,
-          actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarVentas)],
+          actions: [
+            if (_rangoFechas != null)
+              IconButton(
+                icon: const Icon(Icons.clear), 
+                onPressed: () { setState(() => _rangoFechas = null); _cargarVentas(); }, 
+                tooltip: 'Quitar Filtro'
+              ),
+            IconButton(
+              icon: const Icon(Icons.date_range), 
+              onPressed: _seleccionarFechas, 
+              tooltip: 'Filtrar por Fechas'
+            ),
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _cargarVentas),
+          ],
           bottom: const TabBar(
             labelColor: Colors.white,
             unselectedLabelColor: Colors.white70,
@@ -1375,19 +1878,38 @@ class _HistorialVentasScreenState extends State<HistorialVentasScreen> {
             tabs: [
               Tab(text: 'En Ruta', icon: Icon(Icons.local_shipping)),
               Tab(text: 'Entregadas', icon: Icon(Icons.check_circle)),
+              Tab(text: 'Vacío no recibido', icon: Icon(Icons.propane_tank)),
               Tab(text: 'Novedades', icon: Icon(Icons.warning_amber_rounded)),
             ],
           ),
         ),
-        body: _isLoading 
-          ? const Center(child: CircularProgressIndicator()) 
-          : TabBarView(
-              children: [
-                _buildListaVentas('EN_RUTA'),
-                _buildListaVentas('ENTREGADA'),
-                _buildListaVentas('NOVEDAD'),
-              ],
+        body: Column(
+          children: [
+            if (_rangoFechas != null)
+              Container(
+                padding: const EdgeInsets.all(8),
+                color: Colors.orange.shade50,
+                width: double.infinity,
+                child: Text(
+                  'Mostrando del ${_rangoFechas!.start.day}/${_rangoFechas!.start.month}/${_rangoFechas!.start.year} al ${_rangoFechas!.end.day}/${_rangoFechas!.end.month}/${_rangoFechas!.end.year}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold),
+                ),
+              ),
+            Expanded(
+              child: _isLoading 
+                ? const Center(child: CircularProgressIndicator()) 
+                : TabBarView(
+                    children: [
+                      _buildListaVentas('EN_RUTA'),
+                      _buildListaVentas('ENTREGADA'),
+                      _buildListaVentas('VACIO_NOVEDAD'),
+                      _buildListaVentas('NOVEDAD'),
+                    ],
+                  ),
             ),
+          ],
+        ),
       ),
     );
   }
@@ -1407,74 +1929,153 @@ class _ClientesScreenState extends State<ClientesScreen> {
   bool _isLoading = false;
 
   @override
-  void initState() { 
-    super.initState(); 
-    _cargarClientes(); 
-  }
+  void initState() { super.initState(); _cargarClientes(); }
 
   Future<void> _cargarClientes() async {
     setState(() => _isLoading = true);
     try {
       _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
       setState(() {});
-    } catch (e) { 
-      debugPrint(e.toString()); 
-    } finally { 
-      setState(() => _isLoading = false); 
-    }
+    } catch (e) { debugPrint(e.toString()); } finally { setState(() => _isLoading = false); }
   }
 
-  void _mostrarDialogoCliente({dynamic cliente}) {
+  // --- MODAL PREMIUM: NUEVO/EDITAR CLIENTE ---
+    void _mostrarDialogoCliente({dynamic cliente}) {
     final nomController = TextEditingController(text: cliente != null ? cliente['nombre'] : '');
     final telController = TextEditingController(text: cliente != null ? (cliente['telefono'] ?? '') : '');
     final dirController = TextEditingController(text: cliente != null ? (cliente['direccion'] ?? '') : '');
+    final barrioController = TextEditingController(text: cliente != null ? (cliente['barrio'] ?? '') : '');
+    final obsController = TextEditingController(text: cliente != null ? (cliente['observaciones'] ?? '') : '');
+    
+    // NUEVA VARIABLE: Detecta si el cliente ya es distribuidor
+    bool esDistribuidor = cliente != null ? (cliente['es_distribuidor'] ?? false) : false;
     bool isSaving = false;
 
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(cliente == null ? 'Nuevo Cliente' : 'Editar Cliente'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: nomController, decoration: const InputDecoration(labelText: 'Nombre')),
-              const SizedBox(height: 8),
-              TextField(controller: telController, decoration: const InputDecoration(labelText: 'Teléfono')),
-              const SizedBox(height: 8),
-              TextField(controller: dirController, decoration: const InputDecoration(labelText: 'Dirección')),
-            ],
+        builder: (context, setDialogState) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: Colors.orange.shade100,
+                        child: Icon(cliente == null ? Icons.person_add : Icons.edit, color: Colors.orange),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(cliente == null ? 'Nuevo Cliente' : 'Editar Cliente', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  
+                  TextField(
+                    controller: nomController, 
+                    decoration: const InputDecoration(labelText: 'Nombre Completo', prefixIcon: Icon(Icons.person, color: Colors.grey), border: OutlineInputBorder())
+                  ),
+                  const SizedBox(height: 12),
+                  
+                  TextField(
+                    controller: telController, 
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(labelText: 'Teléfono / Celular', prefixIcon: Icon(Icons.phone, color: Colors.grey), border: OutlineInputBorder())
+                  ),
+                  const SizedBox(height: 12),
+                  
+                  TextField(
+                    controller: dirController, 
+                    decoration: const InputDecoration(labelText: 'Dirección (Calle/Carrera)', prefixIcon: Icon(Icons.location_on, color: Colors.grey), border: OutlineInputBorder())
+                  ),
+                  const SizedBox(height: 12),
+                  
+                  TextField(
+                    controller: barrioController, 
+                    decoration: const InputDecoration(labelText: 'Barrio / Sector', prefixIcon: Icon(Icons.map, color: Colors.grey), border: OutlineInputBorder())
+                  ),
+                  
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: obsController,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Observaciones del cliente',
+                      prefixIcon: Icon(Icons.notes, color: Colors.grey),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
+                  
+                  // AQUÍ ESTÁ EL CHULITO DE DISTRIBUIDOR
+                  SwitchListTile(
+                    title: const Text('Es Distribuidor Mayorista', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    subtitle: const Text('Aparecerá en el módulo de Rutas'),
+                    value: esDistribuidor,
+                    activeColor: Colors.orange,
+                    onChanged: (v) => setDialogState(() => esDistribuidor = v),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+
+                  const SizedBox(height: 20),
+                  
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context), 
+                        child: const Text('Cancelar', style: TextStyle(color: Colors.grey))
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        onPressed: isSaving ? null : () async {
+                          if (nomController.text.isEmpty) return;
+                          setDialogState(() => isSaving = true);
+                          try {
+                            final body = {
+                              "nombre": nomController.text.trim(),
+                              "telefono": telController.text.trim(),
+                              "direccion": dirController.text.trim(),
+                              "barrio": barrioController.text.trim(),
+                              "es_distribuidor": esDistribuidor, // <--- ENVIAMOS EL DATO AL BACKEND
+                              "observaciones": obsController.text.trim(),
+                            };
+                            if (cliente == null) {
+                              await Api.post('/api/v1/clientes', body);
+                            } else {
+                              await Api.put('/api/v1/clientes/${cliente['id']}', body);
+                            }
+                            
+                            if (!mounted) return;
+                            Navigator.pop(context);
+                            _cargarClientes();
+                          } catch (e) {
+                            setDialogState(() => isSaving = false);
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                          }
+                        },
+                        child: isSaving 
+                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) 
+                            : const Text('Guardar', style: TextStyle(fontWeight: FontWeight.bold)),
+                      )
+                    ],
+                  )
+                ],
+              ),
+            ),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: isSaving ? null : () async {
-                if (nomController.text.isEmpty) return;
-                setDialogState(() => isSaving = true);
-                try {
-                  final body = {
-                    "nombre": nomController.text.trim(),
-                    "telefono": telController.text.trim(),
-                    "direccion": dirController.text.trim()
-                  };
-                  
-                  if (cliente == null) {
-                    await Api.post('/api/v1/clientes', body);
-                  } else {
-                    await Api.put('/api/v1/clientes/${cliente['id']}', body);
-                  }
-                  
-                  if (!mounted) return;
-                  Navigator.pop(context);
-                  _cargarClientes();
-                } catch (e) {
-                  setDialogState(() => isSaving = false);
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
-                }
-              },
-              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
-            )
-          ],
         ),
       ),
     );
@@ -1493,15 +2094,211 @@ class _ClientesScreenState extends State<ClientesScreen> {
       ),
     );
     if (confirm == true) {
-      try {
-        await Api.delete('/api/v1/clientes/$id');
-        _cargarClientes();
-      } catch (e) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+      try { await Api.delete('/api/v1/clientes/$id'); _cargarClientes(); } catch (e) { debugPrint(e.toString()); }
+    }
+  }
+
+  // --- PERFIL DEL CLIENTE Y HISTORIAL DE FIADOS ---
+     void _verPerfilCliente(dynamic cliente) async {
+    showDialog(context: context, barrierDismissible: false, builder: (_) => const Center(child: CircularProgressIndicator()));
+    
+    try {
+      final data = await Api.get('/api/v1/clientes/${cliente['id']}/historial') as Map<String, dynamic>;
+      if (!mounted) return;
+      Navigator.pop(context); // Cierra el cargando
+
+      final ventasFiadas = data['historial_ventas'] as List;
+      
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        builder: (ctx) => Container(
+          height: MediaQuery.of(context).size.height * 0.85,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(child: Text(data['cliente'], style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+                  IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+                ],
+              ),
+              Text('📍 ${data['direccion'] ?? 'Sin dirección'} ${data['barrio'] != null && data['barrio'].toString().isNotEmpty ? '- B/ ${data['barrio']}' : ''}', style: const TextStyle(color: Colors.grey, fontSize: 13)),
+              Text('📞 ${data['telefono'] ?? 'Sin teléfono'}', style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                           if ((data['observaciones'] ?? '').toString().trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '📝 ${data['observaciones']}',
+                    style: const TextStyle(
+                      color: Colors.blueGrey,
+                      fontSize: 13,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              
+              // Tarjeta de Deuda
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.red.shade200)),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Deuda Total:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 15)),
+                    Text('\$${data['saldo_cartera'].toStringAsFixed(0)}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.red)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              
+              // Encabezado del Historial con botón alineado correctamente
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Historial de Ventas', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ElevatedButton.icon(
+                    onPressed: () { Navigator.pop(ctx); _mostrarDialogoAbono(cliente); },
+                    icon: const Icon(Icons.attach_money, size: 16),
+                    label: const Text('Abonar'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green, 
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    ),
+                  )
+                ],
+              ),
+              const Divider(),
+              
+              // LISTA COMPACTA CON SCROLL
+              Expanded(
+                child: ventasFiadas.isEmpty
+                  ? const Center(child: Text('Este cliente no tiene ventas registradas.', style: TextStyle(color: Colors.grey)))
+                  : ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      itemCount: ventasFiadas.length,
+                      itemBuilder: (ctx, i) {
+                        final v = ventasFiadas[i];
+                        
+                        return Column(
+                          children: [
+                            ListTile(
+                              dense: true, 
+                              visualDensity: VisualDensity.compact, 
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 0, vertical: 0),
+                              onTap: () => _mostrarDetalleVentaCliente(v),
+                              leading: const Icon(Icons.propane_tank, size: 20, color: Colors.blueGrey),
+                              title: Text(
+                                '${v['cantidad']}x ${v['pipeta']}', 
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)
+                              ),
+                              subtitle: Text(
+  '${v['fecha']} | ${v['tipo_pago'] ?? 'N/A'} | ${v['estado_entrega']}',
+  style: const TextStyle(fontSize: 11, color: Colors.grey),
+),
+                              trailing: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '\$${v['total'].toStringAsFixed(0)}', 
+                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)
+                                  ),
+                                  Text(
+  v['estado_entrega'] ?? '',
+  style: TextStyle(
+    fontSize: 9,
+    fontWeight: FontWeight.bold,
+    color: v['estado_entrega'] == 'ENTREGADO'
+        ? Colors.green
+        : (v['estado_entrega'] == 'NOVEDAD_VACIO' ? Colors.deepOrange : Colors.red),
+  ),
+),
+                                ],
+                              ),
+                            ),
+                            const Divider(height: 1, color: Colors.black12),
+                          ],
+                        );
+                      },
+                    ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error al cargar perfil: $e'), backgroundColor: Colors.red));
       }
     }
   }
 
+  void _mostrarDetalleVentaCliente(dynamic v) {
+    final esRuta = v['es_venta_ruta'] == true;
+    final cantRec = (v['cantidad_recibe'] ?? 0) as int;
+    final pipetaRec = v['pipeta_recibe'];
+    final esCilindro = v['es_venta_cilindro'] == true;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Icon(Icons.receipt_long, color: esRuta ? Colors.orange : Colors.blue),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text('Detalle de la transacción', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Fecha: ${v['fecha']}', style: const TextStyle(color: Colors.grey)),
+            Text(
+              'Origen: ${esRuta ? 'Venta directa en ruta' : 'Pedido programado'}',
+              style: TextStyle(fontWeight: FontWeight.bold, color: esRuta ? Colors.orange : Colors.blue),
+            ),
+            const Divider(height: 20),
+            Text('Entregado: ${v['cantidad']} x ${v['pipeta']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            if (esCilindro)
+              const Text('Venta de cilindro (no recibe envase)', style: TextStyle(color: Colors.deepOrange))
+            else if (cantRec > 0)
+              Text(
+                'Recibió vacíos: $cantRec${pipetaRec != null ? ' x $pipetaRec' : ''}',
+                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green),
+              )
+            else
+              const Text('No recibió envase vacío', style: TextStyle(color: Colors.grey)),
+            const Divider(height: 20),
+            Text('Pago: ${v['tipo_pago']}'),
+            Text('Estado: ${v['estado_entrega']}'),
+            const SizedBox(height: 6),
+            Text(
+              'Total: \$${v['total']}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.green),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+        ],
+      ),
+    );
+  }
+
+
+  // --- MODAL PREMIUM: ABONAR ---
   void _mostrarDialogoAbono(dynamic cliente) {
     final montoController = TextEditingController();
     bool isSaving = false;
@@ -1509,43 +2306,61 @@ class _ClientesScreenState extends State<ClientesScreen> {
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('Abonar a ${cliente['nombre']}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Deuda actual: \$${cliente['saldo_cartera']}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 16)),
-              const SizedBox(height: 16),
-              TextField(
-                controller: montoController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Monto a abonar', prefixText: '\$ '),
-              ),
-            ],
+        builder: (context, setDialogState) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircleAvatar(backgroundColor: Colors.green.shade100, radius: 30, child: const Icon(Icons.attach_money, color: Colors.green, size: 36)),
+                const SizedBox(height: 16),
+                Text('Abonar a ${cliente['nombre']}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(8)),
+                  child: Text('Deuda actual: \$${cliente['saldo_cartera']}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 16)),
+                ),
+                const SizedBox(height: 24),
+                TextField(
+                  controller: montoController,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                  decoration: const InputDecoration(prefixText: '\$ ', hintText: '0', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(child: TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar', style: TextStyle(color: Colors.grey)))),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+                        onPressed: isSaving ? null : () async {
+                          double? monto = double.tryParse(montoController.text);
+                          if (monto == null || monto <= 0) return;
+                          setDialogState(() => isSaving = true);
+                          try {
+                            await Api.post('/api/v1/clientes/${cliente['id']}/abono', {"monto": monto});
+                            if (!mounted) return;
+                            Navigator.pop(context);
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Abono registrado con éxito'), backgroundColor: Colors.green));
+                            _cargarClientes();
+                          } catch (e) {
+                            setDialogState(() => isSaving = false);
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                          }
+                        },
+                        child: isSaving ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Text('Abonar', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                    )
+                  ],
+                )
+              ],
+            ),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: isSaving ? null : () async {
-                double? monto = double.tryParse(montoController.text);
-                if (monto == null || monto <= 0) return;
-                
-                setDialogState(() => isSaving = true);
-                try {
-                  await Api.post('/api/v1/clientes/${cliente['id']}/abono', {"monto": monto});
-                  if (!mounted) return;
-                  Navigator.pop(context);
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Abono registrado con éxito'), backgroundColor: Colors.green));
-                  _cargarClientes();
-                } catch (e) {
-                  setDialogState(() => isSaving = false);
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
-                }
-              },
-              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Abonar'),
-            )
-          ],
         ),
       ),
     );
@@ -1566,16 +2381,10 @@ class _ClientesScreenState extends State<ClientesScreen> {
           return Card(
             margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: ListTile(
-              onTap: () {
-                if (saldo > 0) {
-                  _mostrarDialogoAbono(c);
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Este cliente no tiene deudas pendientes')));
-                }
-              },
+              onTap: () => _verPerfilCliente(c), // <--- AQUÍ ESTÁ LA MAGIA: Ahora abre el perfil
               leading: CircleAvatar(backgroundColor: Colors.orange.shade100, child: const Icon(Icons.person, color: Colors.orange)),
               title: Text(c['nombre'], style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text("${c['direccion'] ?? 'Sin dirección'} | Tel: ${c['telefono'] ?? 'N/A'}"),
+              subtitle: Text("${c['direccion'] ?? 'Sin dirección'} ${c['barrio'] != null ? '- ${c['barrio']}' : ''}\nTel: ${c['telefono'] ?? 'N/A'}"),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1622,6 +2431,14 @@ class _AjustesScreenState extends State<AjustesScreen> {
             icon: const Icon(Icons.group),
             label: const Text('Gestionar Disponibilidad de Mensajeros'),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.blueGrey, foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 50)),
+          ),
+          const SizedBox(height: 16),
+
+                   ElevatedButton.icon(
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const CrearUsuarioScreen())),
+            icon: const Icon(Icons.person_add),
+            label: const Text('Crear Nuevo Usuario'),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.purple, foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 50)),
           ),
           const SizedBox(height: 16),
 
@@ -1710,7 +2527,12 @@ class _FormularioUbicacionState extends State<_FormularioUbicacion> {
           const SizedBox(height: 10),
           TextField(controller: _nomController, decoration: const InputDecoration(labelText: 'Nombre')),
           const SizedBox(height: 10),
-          DropdownButtonFormField<String>(initialValue: _tipo, decoration: const InputDecoration(labelText: 'Tipo'), items: ['MODULO', 'BODEGA'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (v) => setState(() => _tipo = v!)),
+          DropdownButtonFormField<String>(
+  initialValue: _tipo, 
+  decoration: const InputDecoration(labelText: 'Tipo'), 
+  items: ['MODULO', 'BODEGA', 'CARRO'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), // <--- AGREGAMOS 'CARRO'
+  onChanged: (v) => setState(() => _tipo = v!)
+),
           const SizedBox(height: 10),
           TextField(controller: _respController, decoration: const InputDecoration(labelText: 'Responsable (Opcional)')),
           const SizedBox(height: 12),
@@ -1845,7 +2667,7 @@ class _CrearUsuarioScreenState extends State<CrearUsuarioScreen> {
             DropdownButtonFormField<String>(
               initialValue: _rol,
               decoration: const InputDecoration(labelText: 'Rol'),
-              items: ['MENSAJERO', 'OPERARIO', 'ADMIN'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                            items: ['MENSAJERO', 'OPERARIO', 'BODEGUERO', 'ADMIN'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
               onChanged: (v) => setState(() => _rol = v!),
             ),
             const SizedBox(height: 16),
@@ -2139,6 +2961,10 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
   Map<String, dynamic>? _liquidacion; 
   bool _isLoading = false;
   int? _userId;
+  int? _ubicacionId;
+  List<dynamic> _inventarioCarro = [];
+  List<dynamic> _clientes = [];
+  List<dynamic> _pipetas = [];
   
   Timer? _timer;
   int _pedidosPreviosCount = 0;
@@ -2162,18 +2988,35 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     super.dispose();
   }
 
-  Future<void> _initData() async {
+    Future<void> _initData() async {
     try {
       final me = await Api.get('/api/v1/me') as Map<String, dynamic>;
       _userId = me['id'];
+      _ubicacionId = me['ubicacion_id'];
     } catch (e) {
       debugPrint('Error obteniendo perfil: $e');
     }
     
     await _cargarPedidos();
     await _cargarHistorial();
-    await _cargarRecibos(); // NUEVO
+    await _cargarRecibos();
     await _cargarLiquidacion();
+    await _cargarDatosCarro();
+  }
+
+  Future<void> _cargarDatosCarro() async {
+    try {
+      _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
+      _pipetas = await Api.get('/api/v1/tipos-pipeta') as List<dynamic>;
+      if (_ubicacionId != null) {
+        final inv = await Api.get('/api/v1/inventario/$_ubicacionId') as List<dynamic>;
+        setState(() {
+          _inventarioCarro = inv.where((i) => (i['cantidad_llenos'] ?? 0) > 0 || (i['cantidad_vacios'] ?? 0) > 0).toList();
+        });
+      }
+    } catch (e) {
+      debugPrint('Error cargando datos carro: $e');
+    }
   }
 
   Future<void> _cargarLiquidacion({bool silencioso = false}) async {
@@ -2278,7 +3121,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
               onPressed: isSaving ? null : () async {
                 if (descController.text.isEmpty || montoController.text.isEmpty) return;
                 if (fotoRecibo == null) {
-                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('La foto del recibo es obligatoria'), backgroundColor: Colors.red));
+                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gasto enviado. Espera aprobación del admin.'), backgroundColor: Colors.orange));
                    return;
                 }
                 
@@ -2368,7 +3211,8 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     );
   }
 
-  Future<void> _marcarEntregado(int ventaId) async {
+    Future<void> _marcarEntregado(int ventaId, {int cantidadRecibePrometida = 0}) async {
+    // 1. Preguntar si se entregó
     bool? seEntrego = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -2380,9 +3224,188 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
         ],
       ),
     );
+    if (seEntrego == null) return;
 
-    if (seEntrego == null) return; 
+    // 2. Si se entregó y el pedido prometía vacíos, preguntar si los recibió
+    bool recibeVacio = false;
+    int? tipoPipetaRecibeId;
+    int cantidadRecibeReal = 0;
 
+    if (seEntrego && cantidadRecibePrometida > 0) {
+      // Cargar lista de pipetas para el dropdown
+      List<dynamic> pipetas = [];
+      try {
+        pipetas = await Api.get('/api/v1/tipos-pipeta') as List<dynamic>;
+      } catch (e) {
+        debugPrint('Error cargando pipetas: $e');
+      }
+
+      if (!mounted) return;
+
+            final result = await showDialog<Map<String, dynamic>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          bool recibio = false;
+          int? pipetaId;
+          final cantController = TextEditingController(text: cantidadRecibePrometida.toString());
+
+          return StatefulBuilder(
+            builder: (context, setDialogState) {
+              return Dialog(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                elevation: 8,
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Cabecera con icono
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade50,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(Icons.propane_tank, color: Colors.blue.shade700, size: 26),
+                            ),
+                            const SizedBox(width: 12),
+                            const Expanded(
+                              child: Text(
+                                'Recepción de envase vacío',
+                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'El pedido indica que el cliente devuelve un envase. Confirma si lo recibiste.',
+                          style: TextStyle(fontSize: 13, color: Colors.black54),
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Switch estilizado
+                        Container(
+                          decoration: BoxDecoration(
+                            color: recibio ? Colors.green.shade50 : Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: recibio ? Colors.green.shade300 : Colors.grey.shade300,
+                            ),
+                          ),
+                          child: SwitchListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                            title: const Text(
+                              'Sí, recibí el envase vacío',
+                              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              recibio ? 'Activo: completa los datos del envase' : 'Desactivado: se reportará novedad',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            value: recibio,
+                            activeColor: Colors.green.shade600,
+                            onChanged: (v) => setDialogState(() => recibio = v),
+                          ),
+                        ),
+
+                        // Campos condicionales
+                        if (recibio) ...[
+                          const SizedBox(height: 16),
+                          DropdownButtonFormField<int>(
+                            decoration: InputDecoration(
+                              labelText: 'Referencia del envase',
+                              prefixIcon: const Icon(Icons.list_alt),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                              filled: true,
+                              fillColor: Colors.grey.shade50,
+                            ),
+                            items: pipetas.map((p) => DropdownMenuItem<int>(
+                              value: p['id'],
+                              child: Text('${p['codigo']} — ${p['nombre'] ?? ''}'),
+                            )).toList(),
+                            onChanged: (v) => setDialogState(() => pipetaId = v),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: cantController,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: 'Cantidad recibida',
+                              prefixIcon: const Icon(Icons.numbers),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                              filled: true,
+                              fillColor: Colors.grey.shade50,
+                            ),
+                          ),
+                        ],
+
+                        const SizedBox(height: 20),
+
+                        // Botones
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: () => Navigator.pop(context),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(double.infinity, 46),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                                child: const Text('Cancelar'),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () {
+                                  if (recibio && pipetaId == null) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('Selecciona la referencia del envase'), backgroundColor: Colors.orange),
+                                    );
+                                    return;
+                                  }
+                                  Navigator.pop(context, {
+                                    'recibio': recibio,
+                                    'pipeta_id': pipetaId,
+                                    'cantidad': int.tryParse(cantController.text) ?? 0,
+                                  });
+                                },
+                                icon: const Icon(Icons.check_circle_outline, size: 20),
+                                label: const Text('Confirmar'),
+                                style: ElevatedButton.styleFrom(
+                                  minimumSize: const Size(double.infinity, 46),
+                                  backgroundColor: Colors.green.shade600,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+
+      if (result == null) return; // canceló todo
+
+      recibeVacio = result['recibio'] == true;
+      tipoPipetaRecibeId = result['pipeta_id'];
+      cantidadRecibeReal = result['cantidad'] ?? 0;
+    }
+
+    // 3. Si no se entregó, pedir foto de novedad
     XFile? image;
     if (seEntrego == false) {
       image = await pickImageWithChoice(context);
@@ -2392,17 +3415,24 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       }
     }
 
+    // 4. Enviar al backend
     setState(() => _isLoading = true);
     try {
       var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/mensajero/entregar/$ventaId')));
       final prefs = await SharedPreferences.getInstance();
       request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
-      request.fields['se_entrego'] = seEntrego.toString(); 
-      
+      request.fields['se_entrego'] = seEntrego.toString();
+      request.fields['recibe_vacio'] = recibeVacio.toString();
+      if (tipoPipetaRecibeId != null) {
+        request.fields['tipo_pipeta_recibe_id'] = tipoPipetaRecibeId.toString();
+      }
+      request.fields['cantidad_recibe'] = cantidadRecibeReal.toString();
+
       if (image != null) {
         final bytes = await image.readAsBytes();
         request.files.add(http.MultipartFile.fromBytes('foto_entrega', bytes, filename: image.name));
       }
+
       var streamedResponse = await request.send();
       var response = await http.Response.fromStream(streamedResponse);
 
@@ -2411,15 +3441,15 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(seEntrego ? '¡Entrega exitosa!' : 'Novedad registrada.'), backgroundColor: seEntrego ? Colors.green : Colors.orange));
         _cargarPedidos();
         _cargarHistorial();
-        _cargarLiquidacion(); 
+        _cargarLiquidacion();
       } else {
         final body = jsonDecode(response.body);
         throw Exception(body['detail'] ?? 'Error al procesar');
       }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
-    } finally { 
-      setState(() => _isLoading = false); 
+    } finally {
+      setState(() => _isLoading = false);
     }
   }
 
@@ -2432,8 +3462,204 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     );
   }
 
-  Widget _buildPendientes() {
-    if (_isLoading && _pedidos.isEmpty) return const Center(child: CircularProgressIndicator());
+
+   void _mostrarDialogoVentaRuta() {
+    if (_ubicacionId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No tienes un vehículo asignado en tu perfil'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    if (_clientes.isEmpty || _pipetas.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cargando datos... intenta de nuevo en un momento'), backgroundColor: Colors.orange),
+      );
+      return;
+    }
+
+    int? clienteId;
+    int? pipetaEntregaId;
+    int? pipetaRecibeId;
+    final cantEntregaCtrl = TextEditingController(text: '1');
+    final cantRecibeCtrl = TextEditingController(text: '0');
+    final precioCtrl = TextEditingController(text: '50000');
+    String tipoPago = 'EFECTIVO';
+    bool recibioVacio = false;
+    bool ventaCilindro = false;
+    bool esClienteOcasional = true;
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(Icons.point_of_sale, color: Colors.orange.shade700),
+              const SizedBox(width: 8),
+              const Text('Venta en Ruta', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Cliente ocasional / Venta de calle', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  value: esClienteOcasional,
+                  activeColor: Colors.orange,
+                  onChanged: (v) => setDialogState(() => esClienteOcasional = v),
+                ),
+                if (!esClienteOcasional)
+                  DropdownButtonFormField<int>(
+                    decoration: const InputDecoration(labelText: 'Cliente registrado', prefixIcon: Icon(Icons.person)),
+                    items: _clientes.map((c) => DropdownMenuItem<int>(value: c['id'], child: Text(c['nombre'], overflow: TextOverflow.ellipsis))).toList(),
+                    onChanged: (v) => setDialogState(() => clienteId = v),
+                  ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<int>(
+                  decoration: const InputDecoration(labelText: 'Pipeta a entregar', prefixIcon: Icon(Icons.propane_tank)),
+                  items: _pipetas.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text(p['codigo']))).toList(),
+                  onChanged: (v) => setDialogState(() => pipetaEntregaId = v),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: cantEntregaCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(labelText: 'Cant. a entregar'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: precioCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(labelText: 'Precio Unit.', prefixText: '\$ '),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: tipoPago,
+                  decoration: const InputDecoration(labelText: 'Tipo de pago', prefixIcon: Icon(Icons.payments)),
+                  items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                  onChanged: (v) => setDialogState(() => tipoPago = v!),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('¿Recibió envase vacío?', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  value: recibioVacio,
+                  activeColor: Colors.green,
+                  onChanged: ventaCilindro ? null : (v) => setDialogState(() => recibioVacio = v),
+                ),
+               
+                if (recibioVacio) ...[
+                  DropdownButtonFormField<int>(
+                    decoration: const InputDecoration(labelText: 'Referencia del vacío'),
+                    items: _pipetas.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text(p['codigo']))).toList(),
+                    onChanged: (v) => setDialogState(() => pipetaRecibeId = v),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: cantRecibeCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Cantidad de vacíos recibida'),
+                  ),
+                ],
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Venta de Cilindro (No recibe envase)', style: TextStyle(fontSize: 13)),
+                  value: ventaCilindro,
+                  onChanged: (v) => setDialogState(() {
+                    ventaCilindro = v!;
+                    if (ventaCilindro) {
+                      recibioVacio = false;
+                  
+                    }
+                  }),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
+              onPressed: isSaving ? null : () async {
+                if ((!esClienteOcasional && clienteId == null) || pipetaEntregaId == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(esClienteOcasional ? 'Selecciona la pipeta a entregar' : 'Selecciona cliente y pipeta'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                  return;
+                }
+                if (recibioVacio && pipetaRecibeId == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Selecciona qué pipeta vacía recibiste'), backgroundColor: Colors.orange));
+                  return;
+                }
+
+                setDialogState(() => isSaving = true);
+                try {
+                  var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/mensajero/venta_ruta')));
+                  final prefs = await SharedPreferences.getInstance();
+                  request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
+
+                  if (!esClienteOcasional && clienteId != null) {
+                    request.fields['cliente_id'] = clienteId.toString();
+                  }
+                  request.fields['tipo_pago'] = tipoPago;
+                  request.fields['tipo_pipeta_entrega_id'] = pipetaEntregaId.toString();
+                  request.fields['cantidad_entrega'] = cantEntregaCtrl.text;
+                  request.fields['precio_unitario'] = precioCtrl.text;
+                  request.fields['es_venta_cilindro'] = ventaCilindro.toString();
+                  request.fields['cantidad_recibe'] = recibioVacio ? cantRecibeCtrl.text : '0';
+                  if (recibioVacio && pipetaRecibeId != null) {
+                    request.fields['tipo_pipeta_recibe_id'] = pipetaRecibeId.toString();
+                  }
+
+                  var streamedResponse = await request.send();
+                  var response = await http.Response.fromStream(streamedResponse);
+
+                  if (response.statusCode == 200) {
+                    if (!mounted) return;
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('¡Venta en ruta registrada!'), backgroundColor: Colors.green));
+                    _cargarDatosCarro();
+                    _cargarHistorial();
+                    _cargarLiquidacion();
+                  } else {
+                    final body = jsonDecode(response.body);
+                    throw Exception(body['detail'] ?? 'Error al registrar venta');
+                  }
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
+              },
+              child: isSaving
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('Registrar Venta'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+    Widget _buildPendientes() {
+    if (_isLoading && _pedidos.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    
     if (_pedidos.isEmpty) {
       return Center(
         child: Column(
@@ -2447,6 +3673,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
         ),
       );
     }
+    
     return ListView.builder(
       padding: const EdgeInsets.all(12),
       itemCount: _pedidos.length,
@@ -2464,28 +3691,90 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Expanded(child: Text(p['cliente'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18), overflow: TextOverflow.ellipsis)),
-                    Text('\$${p['total'].toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green)),
+                    Expanded(
+                      child: Text(
+                        p['cliente'], 
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18), 
+                        overflow: TextOverflow.ellipsis
+                      )
+                    ),
+                    Text(
+                      '\$${p['total'].toStringAsFixed(0)}', 
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green)
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
-                Row(children: [const Icon(Icons.location_on, size: 16, color: Colors.red), const SizedBox(width: 4), Expanded(child: Text(p['direccion'] ?? 'Sin dirección'))]),
-                const SizedBox(height: 4),
-                Row(children: [const Icon(Icons.phone, size: 16, color: Colors.blue), const SizedBox(width: 4), Text(p['telefono'] ?? 'N/A', style: const TextStyle(color: Colors.blue, fontWeight: FontWeight.bold))]),
+                
+                // DIRECCIÓN + BARRIO (Sin teléfono)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.location_on, size: 16, color: Colors.red),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${p['direccion'] ?? 'Sin dirección'} ${p['barrio'] != null && p['barrio'].toString().isNotEmpty ? ' - B/ ${p['barrio']}' : ''}',
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ],
+                ),
+
+
+                if ((p['observacion_pedido'] ?? '').toString().trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.yellow.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.orange.shade200),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.sticky_note_2, size: 16, color: Colors.orange),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '${p['observacion_pedido']}',
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                
                 const Divider(height: 24),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Chip(label: Text('${p['cantidad']}x ${p['pipeta']}', style: const TextStyle(fontSize: 12)), backgroundColor: Colors.orange.shade100),
-                    Chip(label: Text(p['tipo_pago'], style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), backgroundColor: p['tipo_pago'] == 'EFECTIVO' ? Colors.green.shade100 : Colors.grey.shade300),
+                    Chip(
+                      label: Text('${p['cantidad']}x ${p['pipeta']}', style: const TextStyle(fontSize: 12)),
+                      backgroundColor: Colors.orange.shade100,
+                    ),
+                    Chip(
+                      label: Text(p['tipo_pago'], style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      backgroundColor: p['tipo_pago'] == 'EFECTIVO' ? Colors.green.shade100 : Colors.grey.shade300,
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
                 ElevatedButton.icon(
-                  onPressed: () => _marcarEntregado(p['id']),
+                  onPressed: () => _marcarEntregado(
+  p['id'],
+  cantidadRecibePrometida: (p['cantidad_recibe'] ?? 0) as int,
+),
                   icon: const Icon(Icons.camera_alt),
                   label: const Text('Registrar Visita / Entrega'),
-                  style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 45), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 45), 
+                    backgroundColor: Colors.orange, 
+                    foregroundColor: Colors.white
+                  ),
                 )
               ],
             ),
@@ -2495,20 +3784,28 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     );
   }
 
+ 
   Widget _buildHistorial() {
-    if (_historial.isEmpty) return const Center(child: Text('Aún no tienes historial de entregas.', style: TextStyle(color: Colors.grey)));
-    
+    if (_historial.isEmpty) {
+      return const Center(
+        child: Text('Aún no tienes historial de entregas.', style: TextStyle(color: Colors.grey)),
+      );
+    }
+
     return ListView.builder(
       padding: const EdgeInsets.all(12),
       itemCount: _historial.length,
       itemBuilder: (context, index) {
         final p = _historial[index];
         final estado = p['estado_entrega'];
-        
+        final esRuta = p['es_venta_ruta'] == true;
+        final cantRec = (p['cantidad_recibe'] ?? 0) as int;
+
         Color badgeColor = Colors.grey;
-        String badgeText = estado;
+        String badgeText = '$estado';
         if (estado == 'ENTREGADO') { badgeColor = Colors.green; badgeText = 'Entregado'; }
         if (estado == 'NOVEDAD') { badgeColor = Colors.red; badgeText = 'Novedad'; }
+        if (estado == 'NOVEDAD_VACIO') { badgeColor = Colors.deepOrange; badgeText = 'Vacío no recibido'; }
         if (estado == 'ANULADA') { badgeColor = Colors.grey.shade700; badgeText = 'Anulada por Admin'; }
 
         return Card(
@@ -2519,8 +3816,36 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
             side: BorderSide(color: badgeColor.withValues(alpha: 0.5)),
           ),
           child: ListTile(
-            title: Text(p['cliente'], style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('${p['fecha']} | ${p['cantidad']}x ${p['pipeta']}'),
+            onTap: () => _mostrarDetalleVenta(p),
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    p['cliente'] ?? 'Cliente',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: esRuta ? Colors.orange.shade100 : Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: esRuta ? Colors.orange : Colors.blue.shade300),
+                  ),
+                  child: Text(
+                    esRuta ? 'EN RUTA' : 'PROGRAMADO',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: esRuta ? Colors.orange.shade900 : Colors.blue.shade800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Text(
+              '${p['fecha']} | ${p['cantidad']}x ${p['pipeta']}${cantRec > 0 ? ' | Recibió: $cantRec vacíos' : ''}',
+            ),
             trailing: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -2534,6 +3859,82 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       },
     );
   }
+
+  void _mostrarDetalleVenta(Map<String, dynamic> p) {
+    final esRuta = p['es_venta_ruta'] == true;
+    final cantRec = (p['cantidad_recibe'] ?? 0) as int;
+    final pipetaRec = p['pipeta_recibe'];
+    final esCilindro = p['es_venta_cilindro'] == true;
+    final precioUnit = (p['precio_unitario'] ?? 0);
+    final precioCil = (p['precio_cilindro'] ?? 0);
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Icon(Icons.receipt_long, color: esRuta ? Colors.orange : Colors.blue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                p['cliente'] ?? 'Cliente',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Fecha: ${p['fecha']}', style: const TextStyle(color: Colors.grey)),
+            Text(
+              'Origen: ${esRuta ? 'Venta directa en ruta' : 'Pedido programado'}',
+              style: TextStyle(fontWeight: FontWeight.bold, color: esRuta ? Colors.orange : Colors.blue),
+            ),
+            const Divider(height: 20),
+                        Text('Entregado: ${p['cantidad']} x ${p['pipeta']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            if (esCilindro)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Cilindro nuevo: ${formatPesos(precioCil)}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.deepOrange,
+                  ),
+                ),
+              ),
+            const SizedBox(height: 4),
+            if (esCilindro)
+              const Text('Venta de cilindro (no recibe envase)', style: TextStyle(color: Colors.deepOrange))
+            else if (cantRec > 0)
+              Text(
+                'Recibió vacíos: $cantRec${pipetaRec != null ? ' x $pipetaRec' : ''}',
+                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green),
+              )
+            else
+              const Text('No recibió envase vacío', style: TextStyle(color: Colors.grey)),
+            const Divider(height: 20),
+            Text('Pago: ${p['tipo_pago']}'),
+            Text('Precio unitario: \$$precioUnit'),
+            if ((precioCil as num) > 0) Text('Cobro cilindro: \$$precioCil'),
+            const SizedBox(height: 6),
+            Text(
+              'Total: \$${p['total'].toStringAsFixed(0)}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.green),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar')),
+        ],
+      ),
+    );
+  }
+
 
   // NUEVO: Pantalla de recibos de dinero
   Widget _buildRecibos() {
@@ -2576,19 +3977,115 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       },
     );
   }
+  
+  Widget _buildMiCarro() {
+    if (_ubicacionId == null) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(20),
+          child: Text(
+            'No tienes un vehículo asignado. Pide al admin que te asigne una ubicación (CAMION) en tu perfil.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey),
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        ElevatedButton.icon(
+          onPressed: _mostrarDialogoVentaRuta,
+          icon: const Icon(Icons.add_shopping_cart),
+          label: const Text('REGISTRAR VENTA EN RUTA'),
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(double.infinity, 50),
+            backgroundColor: Colors.orange,
+            foregroundColor: Colors.white,
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'Inventario en mi vehículo:',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+        ),
+        const SizedBox(height: 8),
+        if (_inventarioCarro.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: Center(
+              child: Text(
+                'No tienes inventario cargado en este momento.',
+                style: TextStyle(color: Colors.grey),
+              ),
+            ),
+          )
+        else
+          ..._inventarioCarro.map((inv) {
+            final codigo = inv['codigo'] ?? 'N/A';
+            final nombre = inv['nombre'] ?? '';
+            final llenos = inv['cantidad_llenos'] ?? 0;
+            final vacios = inv['cantidad_vacios'] ?? 0;
+            return Card(
+              elevation: 2,
+              margin: const EdgeInsets.only(bottom: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: Colors.orange.shade200),
+              ),
+              child: ListTile(
+                leading: const Icon(Icons.propane_tank, color: Colors.orange, size: 32),
+                title: Text(
+                  '$codigo${nombre.isNotEmpty ? ' - $nombre' : ''}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Chip(
+                      label: Text('L: $llenos', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      backgroundColor: Colors.green.shade100,
+                    ),
+                    const SizedBox(width: 6),
+                    Chip(
+                      label: Text('V: $vacios', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      backgroundColor: Colors.blue.shade100,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }).toList(),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3, // Ahora son 3 pestañas
+      length: 4, // Ahora son 3 pestañas
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Mi Ruta y Entregas'), 
           backgroundColor: Colors.orange, 
           foregroundColor: Colors.white,
-                    actions: [
-            IconButton(icon: const Icon(Icons.attach_money), onPressed: _mostrarDialogoGasto, tooltip: 'Registrar Gasto'),
-            IconButton(icon: const Icon(Icons.logout), onPressed: _logout),
+                              actions: [
+            IconButton(
+              icon: const Icon(Icons.request_quote),
+              tooltip: 'Mis Viáticos',
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MisViaticosScreen())),
+            ),
+            IconButton(
+              icon: const Icon(Icons.attach_money),
+              onPressed: _mostrarDialogoGasto,
+              tooltip: 'Registrar Gasto',
+            ),
+            IconButton(
+              icon: const Icon(Icons.logout),
+              onPressed: _logout,
+              tooltip: 'Cerrar Sesión',
+            ),
           ],
           bottom: const TabBar(
             labelColor: Colors.white,
@@ -2598,6 +4095,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
               Tab(text: 'Pendientes', icon: Icon(Icons.delivery_dining)),
               Tab(text: 'Historial', icon: Icon(Icons.history)),
               Tab(text: 'Recibos', icon: Icon(Icons.receipt)), // NUEVA PESTAÑA
+              Tab(text: 'Mi Carro', icon: Icon(Icons.local_shipping)),
             ],
           ),
         ),
@@ -2650,7 +4148,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
               ),
 
             // CONTENIDO DE LAS PESTAÑAS
-            Expanded(
+                        Expanded(
               child: TabBarView(
                 children: [
                   RefreshIndicator(
@@ -2664,6 +4162,10 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                   RefreshIndicator(
                     onRefresh: _cargarRecibos,
                     child: _buildRecibos(),
+                  ),
+                  RefreshIndicator(
+                    onRefresh: _cargarDatosCarro,
+                    child: _buildMiCarro(),
                   ),
                 ],
               ),
@@ -2689,26 +4191,59 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
   Map<String, dynamic>? _resumen;
   bool _isLoading = false;
   List<dynamic> _mensajeros = []; 
-  List<dynamic> _recogidas = [];
+  List<dynamic> _Adelanto = [];
+  List<dynamic> _viaticosAdmin = [];
+  List<dynamic> _usuariosLiquidacion = [];
   int? _mensajeroSeleccionadoGasto; 
+
+  // Variables para Cuadre de Caja
+  DateTime _fechaCuadreDesde = DateTime.now();
+  DateTime _fechaCuadreHasta = DateTime.now();
+  Map<String, dynamic>? _cuadreCalculado;
+  final _efectivoContadoController = TextEditingController(text: "0");
+  final _transferenciaContadaController = TextEditingController(text: "0");
+  final _observacionCuadreController = TextEditingController();
+  List<dynamic> _cuadresHistorial = [];
+  bool _isLoadingCuadre = false;
 
   // Variables para Liquidación
   int? _mensajeroLiquidacionId;
   Map<String, dynamic>? _resultadoLiquidacion;
-
+  
   @override
   void initState() {
     super.initState();
     _initData();
   }
 
-  Future<void> _initData() async {
+  @override
+  void dispose() {
+    _efectivoContadoController.dispose();
+    _transferenciaContadaController.dispose();
+    _observacionCuadreController.dispose();
+    super.dispose();
+  }
+
+
+    Future<void> _initData() async {
     try {
       _mensajeros = await Api.get('/api/v1/usuarios/mensajeros') as List<dynamic>;
-    } catch (e) { debugPrint('Error mensajeros: $e'); }
-    
+      _usuariosLiquidacion = await Api.get('/api/v1/usuarios') as List<dynamic>;
+    } catch (e) { debugPrint('Error usuarios: $e'); }
+
     await _cargarFinanzas();
     await _cargarRecogidas();
+    await _cargarViaticosAdmin();
+          _cargarCuadreCalculado();
+         _cargarHistorialCuadres();
+  }
+
+ 
+  Future<void> _cargarViaticosAdmin() async {
+    try {
+      _viaticosAdmin = await Api.get('/api/v1/viaticos/resumen') as List<dynamic>;
+      setState(() {});
+    } catch (e) { debugPrint('Error viaticos admin: $e'); }
   }
 
   Future<void> _cargarFinanzas() async {
@@ -2725,9 +4260,9 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
 
   Future<void> _cargarRecogidas() async {
     try {
-      _recogidas = await Api.get('/api/v1/admin/recogidas/pendientes') as List<dynamic>;
+      _Adelanto = await Api.get('/api/v1/admin/recogidas/pendientes') as List<dynamic>;
       setState(() {});
-    } catch (e) { debugPrint('Error recogidas: $e'); }
+    } catch (e) { debugPrint('Error Adelanto: $e'); }
   }
 
   Future<void> _confirmarRecogida(int id) async {
@@ -2741,6 +4276,32 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
     }
   }
 
+  Future<void> _confirmarLiquidacion() async {
+  if (_mensajeroLiquidacionId == null) return;
+  setState(() => _isLoading = true);
+  try {
+    await Api.post('/api/v1/liquidacion/$_mensajeroLiquidacionId/confirmar', {});
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Recibo confirmado y viáticos cerrados'),
+        backgroundColor: Colors.green,
+      ),
+    );
+    await _cargarViaticosAdmin();
+    await _cargarFinanzas();
+    await _consultarLiquidacion();
+  } catch (e) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+      );
+    }
+  } finally {
+    if (mounted) setState(() => _isLoading = false);
+  }
+}
+
   Future<void> _consultarLiquidacion() async {
     if (_mensajeroLiquidacionId == null) return;
     setState(() { _isLoading = true; _resultadoLiquidacion = null; });
@@ -2751,6 +4312,79 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
     } finally { 
       setState(() => _isLoading = false); 
+    }
+  }
+
+    String get _fechaCuadreDesdeStr => "${_fechaCuadreDesde.year}-${_fechaCuadreDesde.month.toString().padLeft(2, '0')}-${_fechaCuadreDesde.day.toString().padLeft(2, '0')}";
+    String get _fechaCuadreHastaStr => "${_fechaCuadreHasta.year}-${_fechaCuadreHasta.month.toString().padLeft(2, '0')}-${_fechaCuadreHasta.day.toString().padLeft(2, '0')}";
+
+    Future<void> _seleccionarFechaCuadre() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2030),
+      initialDateRange: DateTimeRange(start: _fechaCuadreDesde, end: _fechaCuadreHasta),
+    );
+    if (picked != null) {
+      setState(() {
+        _fechaCuadreDesde = picked.start;
+        _fechaCuadreHasta = picked.end;
+      });
+      _cargarCuadreCalculado();
+    }
+  }
+
+  Future<void> _cargarCuadreCalculado() async {
+    setState(() => _isLoadingCuadre = true);
+    try {
+      final res = await Api.get('/api/v1/finanzas/cuadre?desde=$_fechaCuadreDesdeStr&hasta=$_fechaCuadreHastaStr') as Map<String, dynamic>;
+      setState(() {
+        _cuadreCalculado = res;
+        _efectivoContadoController.text = (res['efectivo_contado'] ?? 0).toString();
+        _transferenciaContadaController.text = (res['transferencia_contada'] ?? 0).toString();
+        _observacionCuadreController.text = res['observacion'] ?? '';
+      });
+    } catch (e) {
+      debugPrint('Error cuadre: $e');
+    } finally {
+      setState(() => _isLoadingCuadre = false);
+    }
+  }
+
+  double _parsePeso(String s) {
+  final limpio = s.replaceAll('.', '').replaceAll(',', '').replaceAll(r'$', '').trim();
+  return double.tryParse(limpio) ?? 0;
+}
+
+  Future<void> _guardarCuadre() async {
+  try {
+    final efectivo = _parsePeso(_efectivoContadoController.text);
+    final transferencia = _parsePeso(_transferenciaContadaController.text);
+    await Api.post('/api/v1/finanzas/cuadre', {
+      "desde": _fechaCuadreDesdeStr,
+      "hasta": _fechaCuadreHastaStr,
+      "efectivo_contado": efectivo,
+      "transferencia_contada": transferencia,
+      "observacion": _observacionCuadreController.text.trim(),
+    });
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Cuadre guardado'), backgroundColor: Colors.green));
+    _cargarCuadreCalculado();
+  } catch (e) {
+    debugPrint('ERROR GUARDAR CUADRE: $e');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+  }
+}
+
+  Future<void> _cargarHistorialCuadres() async {
+    try {
+      final res = await Api.get('/api/v1/finanzas/cuadres') as List<dynamic>;
+      setState(() => _cuadresHistorial = res);
+    } catch (e) {
+      debugPrint('Error historial cuadres: $e');
     }
   }
 
@@ -2772,12 +4406,14 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
               TextField(controller: montoController, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Monto', prefixText: '\$ ')),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(
-                initialValue: _mensajeroSeleccionadoGasto,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Asignar a Mensajero (Opcional)'),
-                items: _mensajeros.map((m) => DropdownMenuItem<int>(value: m['id'], child: Text(m['username'], overflow: TextOverflow.ellipsis))).toList(),
-                onChanged: (v) => setDialogState(() => _mensajeroSeleccionadoGasto = v),
-              ),
+  initialValue: _mensajeroLiquidacionId,
+  decoration: const InputDecoration(labelText: 'Usuario a liquidar', prefixIcon: Icon(Icons.person)),
+  items: _usuariosLiquidacion.map((m) => DropdownMenuItem<int>(
+    value: m['id'], 
+    child: Text('${m['username']} (${m['rol']})')
+  )).toList(),
+  onChanged: (v) => setState(() => _mensajeroLiquidacionId = v),
+),
             ],
           ),
           actions: [
@@ -2798,6 +4434,75 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
             )
           ],
         ),
+      ),
+    );
+  }
+
+  void _mostrarDialogoEntregarViatico() {
+    List<dynamic> usuarios = [];
+    int? usuarioId;
+    final montoCtrl = TextEditingController();
+    final obsCtrl = TextEditingController();
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          if (usuarios.isEmpty) {
+            Api.get('/api/v1/usuarios').then((res) {
+              if (ctx.mounted) setDialogState(() => usuarios = res as List<dynamic>);
+            }).catchError((_) {});
+          }
+          return AlertDialog(
+            title: const Text('Entregar Viático'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<int>(
+                    initialValue: usuarioId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Usuario (Cualquier cargo)'),
+                    items: usuarios.map((u) => DropdownMenuItem<int>(
+                      value: u['id'],
+                      child: Text('${u['username']} (${u['rol']})', overflow: TextOverflow.ellipsis),
+                    )).toList(),
+                    onChanged: (v) => setDialogState(() => usuarioId = v),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: montoCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Monto entregado', prefixText: '\$ ')),
+                  const SizedBox(height: 8),
+                  TextField(controller: obsCtrl, decoration: const InputDecoration(labelText: 'Observación (opcional)')),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton(
+                onPressed: isSaving ? null : () async {
+                  if (usuarioId == null || montoCtrl.text.isEmpty) return;
+                  setDialogState(() => isSaving = true);
+                  try {
+                    await Api.post('/api/v1/viaticos', {
+                      "usuario_id": usuarioId,
+                      "monto_entregado": double.tryParse(montoCtrl.text) ?? 0,
+                      "observacion": obsCtrl.text.trim(),
+                    });
+                    if (!mounted) return;
+                    Navigator.pop(ctx);
+                    _cargarViaticosAdmin();
+                    _cargarFinanzas();
+                  } catch (e) {
+                    setDialogState(() => isSaving = false);
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                  }
+                },
+                child: const Text('Entregar'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2830,13 +4535,18 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 5,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Gestión Financiera'),
           backgroundColor: Colors.orange,
           foregroundColor: Colors.white,
-          actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: () { _cargarFinanzas(); _cargarRecogidas(); })],
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh), 
+              onPressed: () { _cargarFinanzas(); _cargarRecogidas(); _cargarViaticosAdmin(); }
+            )
+          ],
           bottom: const TabBar(
             labelColor: Colors.white,
             unselectedLabelColor: Colors.white70,
@@ -2844,7 +4554,9 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
             tabs: [
               Tab(text: 'Resumen', icon: Icon(Icons.pie_chart)),
               Tab(text: 'Liquidación', icon: Icon(Icons.calculate)),
-              Tab(text: 'Recogidas', icon: Icon(Icons.money)),
+              Tab(text: 'Adelantos', icon: Icon(Icons.money)),
+              Tab(text: 'Viáticos', icon: Icon(Icons.request_quote)),
+              Tab(text: 'Cuadre de Caja', icon: Icon(Icons.point_of_sale)),
             ],
           ),
         ),
@@ -2852,8 +4564,7 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
           ? const Center(child: CircularProgressIndicator())
           : TabBarView(
               children: [
-                
-                                // --- PESTAÑA 1: RESUMEN ---
+                // --- PESTAÑA 1: RESUMEN ---
                 SingleChildScrollView(
                   child: Column(
                     children: [
@@ -2868,21 +4579,20 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                           children: [
                             const Text('BALANCE TOTAL', style: TextStyle(color: Colors.white70, fontSize: 14, letterSpacing: 1.5)),
                             const SizedBox(height: 8),
-                            Text('\$${_resumen?['balance']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
+                            Text(formatPesos(_resumen?['balance'] ?? 0), style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
                             const SizedBox(height: 16),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
-                                Column(children: [const Text('INGRESOS', style: TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['ingresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
+                                Column(children: [const Text('INGRESOS', style: TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text(formatPesos(_resumen?['ingresos'] ?? 0), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
                                 Container(width: 1, height: 40, color: Colors.white30),
-                                Column(children: [const Text('EGRESOS', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text('\$${_resumen?['egresos']?.toStringAsFixed(0) ?? '0'}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
+                                Column(children: [const Text('EGRESOS', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)), Text(formatPesos(_resumen?['egresos'] ?? 0), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))]),
                               ],
                             )
                           ],
                         ),
                       ),
                       
-                      // DESGLOSE DE INGRESOS
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: Row(
@@ -2895,20 +4605,7 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 16),
-
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('Últimos Gastos', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                            TextButton.icon(onPressed: _mostrarDialogoGasto, icon: const Icon(Icons.add_circle, color: Colors.orange), label: const Text('Nuevo Gasto', style: TextStyle(color: Colors.orange)))
-                          ],
-                        ),
-                      ),
                       
-                      // LISTA DE GASTOS (Sin el Expanded, con shrinkWrap)
                       (_resumen?['historial_gastos'] as List?)?.isEmpty ?? true
                           ? const Padding(
                               padding: EdgeInsets.all(32),
@@ -2921,12 +4618,14 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                               itemCount: (_resumen!['historial_gastos'] as List).length,
                               itemBuilder: (context, index) {
                                 final g = _resumen!['historial_gastos'][index];
-                                
-  return Card(
+                                return Card(
                                   elevation: 1,
                                   margin: const EdgeInsets.only(bottom: 8),
                                   child: ListTile(
-                                    leading: CircleAvatar(backgroundColor: Colors.red.shade50, child: const Icon(Icons.money_off, color: Colors.red)),
+                                    leading: CircleAvatar(
+                                      backgroundColor: g['aprobado'] == true ? Colors.green.shade50 : Colors.orange.shade50, 
+                                      child: Icon(Icons.money_off, color: g['aprobado'] == true ? Colors.green : Colors.orange)
+                                    ),
                                     title: Text(g['descripcion'], style: const TextStyle(fontWeight: FontWeight.bold)),
                                     subtitle: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2938,14 +4637,39 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Text('-\$${g['monto'].toStringAsFixed(0)}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
-                                        if (g['foto_recibo'] != null) ...[
-                                          const SizedBox(width: 8),
+                                        Column(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          crossAxisAlignment: CrossAxisAlignment.end,
+                                          children: [
+                                            Text('-${formatPesos(g['monto'])}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
+                                            Text(
+                                              g['aprobado'] == true ? 'APROBADO' : 'PENDIENTE', 
+                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: g['aprobado'] == true ? Colors.green : Colors.orange)
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(width: 8),
+                                        if (g['aprobado'] != true)
+                                          IconButton(
+                                            icon: const Icon(Icons.check_circle, color: Colors.green, size: 28),
+                                            onPressed: () async {
+                                              try {
+                                                await Api.put('/api/v1/gastos/${g['id']}/aprobar', {});
+                                                if (!mounted) return;
+                                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gasto aprobado'), backgroundColor: Colors.green));
+                                                _cargarFinanzas();
+                                                _cargarViaticosAdmin();
+                                              } catch (e) {
+                                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                                              }
+                                            },
+                                            tooltip: 'Aprobar Gasto',
+                                          ),
+                                        if (g['foto_recibo'] != null)
                                           IconButton(
                                             icon: const Icon(Icons.receipt, color: Colors.blue),
                                             onPressed: () => _mostrarFoto(g['foto_recibo'], 'Recibo de Gasto'),
-                                            )
-                                        ]
+                                          )
                                       ],
                                     ),
                                   ),
@@ -2954,8 +4678,7 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                             ),
                     ],
                   ),
-                ), // <-- AQUÍ CIERRA EL SINGLECHILDSCROLLVIEW
-
+                ),
 
                 // --- PESTAÑA 2: LIQUIDACIÓN ---
                 SingleChildScrollView(
@@ -2966,11 +4689,18 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                       const Text('Selecciona al mensajero para ver cuánto dinero debe entregar hoy.', style: TextStyle(color: Colors.grey)),
                       const SizedBox(height: 16),
                       DropdownButtonFormField<int>(
-                        initialValue: _mensajeroLiquidacionId,
-                        decoration: const InputDecoration(labelText: 'Mensajero', prefixIcon: Icon(Icons.delivery_dining)),
-                        items: _mensajeros.map((m) => DropdownMenuItem<int>(value: m['id'], child: Text(m['username']))).toList(),
-                        onChanged: (v) => setState(() => _mensajeroLiquidacionId = v),
-                      ),
+  initialValue: _mensajeroLiquidacionId,
+  isExpanded: true,
+  decoration: const InputDecoration(
+    labelText: 'Usuario a liquidar',
+    prefixIcon: Icon(Icons.person),
+  ),
+  items: _usuariosLiquidacion.map((u) => DropdownMenuItem<int>(
+    value: u['id'],
+    child: Text('${u['username']} (${u['rol']})', overflow: TextOverflow.ellipsis),
+  )).toList(),
+  onChanged: (v) => setState(() => _mensajeroLiquidacionId = v),
+),
                       const SizedBox(height: 16),
                       ElevatedButton.icon(
                         onPressed: _consultarLiquidacion,
@@ -2991,13 +4721,34 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                               children: [
                                 const Text('RESUMEN DEL DÍA', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.orange)),
                                 const Divider(),
-                                _buildFilaResumen('Ventas realizadas:', '${_resultadoLiquidacion!['total_ventas']}'),
-                                _buildFilaResumen('Efectivo:', '\$${_resultadoLiquidacion!['efectivo'].toStringAsFixed(0)}'),
-                                _buildFilaResumen('Transferencias:', '\$${_resultadoLiquidacion!['transferencia'].toStringAsFixed(0)}'),
-                                _buildFilaResumen('Créditos (Fiados):', '\$${_resultadoLiquidacion!['credito'].toStringAsFixed(0)}'),
-                                _buildFilaResumen('Gastos:', '-\$${_resultadoLiquidacion!['gastos'].toStringAsFixed(0)}'),
-                                const Divider(),
-                                _buildFilaResumen('TOTAL A ENTREGAR:', '\$${_resultadoLiquidacion!['total_a_liquidar'].toStringAsFixed(0)}', isBold: true),
+
+const SizedBox(height: 16),
+ElevatedButton.icon(
+  onPressed: _isLoading ? null : _confirmarLiquidacion,
+  icon: const Icon(Icons.verified),
+  label: const Text('CONFIRMAR RECIBO Y CERRAR VIÁTICOS'),
+  style: ElevatedButton.styleFrom(
+    minimumSize: const Size(double.infinity, 52),
+    backgroundColor: Colors.green.shade700,
+    foregroundColor: Colors.white,
+    textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+  ),
+),
+
+ _buildFilaResumen('Ventas realizadas:', '${_resultadoLiquidacion!['total_ventas']}'),
+_buildFilaResumen('Efectivo:', formatPesos(_resultadoLiquidacion!['efectivo'])),
+_buildFilaResumen('Transferencias:', formatPesos(_resultadoLiquidacion!['transferencia'])),
+_buildFilaResumen('Créditos (Fiados):', formatPesos(_resultadoLiquidacion!['credito'])),
+
+_buildFilaResumen('Viático entregado:', '+${formatPesos(_resultadoLiquidacion!['viatico_entregado'] ?? 0)}'),
+_buildFilaResumen('Gastos de viático aprobados:', '-${formatPesos(_resultadoLiquidacion!['gastos_viatico'] ?? 0)}'),
+_buildFilaResumen('Sobrante de viático:', formatPesos(_resultadoLiquidacion!['sobrante_viatico'] ?? 0)),
+
+_buildFilaResumen('Gastos sin viático (día):', '-${formatPesos(_resultadoLiquidacion!['gastos_sin_viatico'] ?? 0)}'),
+_buildFilaResumen('Adelantos:', '-${formatPesos(_resultadoLiquidacion!["recogido"] ?? 0)}'),
+
+const Divider(),
+_buildFilaResumen('TOTAL A ENTREGAR:', formatPesos(_resultadoLiquidacion!['total_a_liquidar']), isBold: true),
                               ],
                             ),
                           ),
@@ -3008,13 +4759,13 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                 ),
 
                 // --- PESTAÑA 3: RECOGIDAS ---
-                _recogidas.isEmpty
-                    ? const Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.check_circle, size: 60, color: Colors.green), SizedBox(height: 16), Text('No hay recogidas pendientes', style: TextStyle(color: Colors.grey))]))
+                _Adelanto.isEmpty
+                    ? const Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.check_circle, size: 60, color: Colors.green), SizedBox(height: 16), Text('No hay Adelanto pendientes', style: TextStyle(color: Colors.grey))]))
                     : ListView.builder(
                         padding: const EdgeInsets.all(16),
-                        itemCount: _recogidas.length,
+                        itemCount: _Adelanto.length,
                         itemBuilder: (context, index) {
-                          final r = _recogidas[index];
+                          final r = _Adelanto[index];
                           return Card(
                             elevation: 3,
                             margin: const EdgeInsets.only(bottom: 12),
@@ -3039,6 +4790,79 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
                           );
                         },
                       ),
+
+                // --- PESTAÑA 4: VIÁTICOS ---
+                Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: ElevatedButton.icon(
+                        onPressed: _mostrarDialogoEntregarViatico,
+                        icon: const Icon(Icons.add_card),
+                        label: const Text('ENTREGAR VIÁTICO A USUARIO'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(double.infinity, 48),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: _viaticosAdmin.isEmpty
+                          ? const Center(child: Text('No hay viáticos registrados'))
+                          : ListView.builder(
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              itemCount: _viaticosAdmin.length,
+                              itemBuilder: (context, index) {
+                                final v = _viaticosAdmin[index];
+                                final gastos = v['gastos'] as List;
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  child: ExpansionTile(
+                                    title: Text('${v['username']} (${v['rol']})', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                    subtitle: Text('Entregado: ${formatPesos(v['monto_entregado'])} | Gastado: ${formatPesos(v['total_gastado'])} | Sobrante: ${formatPesos(v['sobrante'])}'),
+                                    trailing: Chip(
+                                      label: Text(v['estado'], style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+                                      backgroundColor: v['estado'] == 'LIQUIDADO' ? Colors.green.shade100 : Colors.orange.shade100,
+                                    ),
+                                    children: [
+                                      ...gastos.map((g) => ListTile(
+                                        leading: CircleAvatar(child: Icon(Icons.receipt_long, color: g['aprobado'] ? Colors.green : Colors.orange)),
+                                        title: Text(g['descripcion']),
+                                        subtitle: Text('${g['fecha']} · ${g['aprobado'] ? 'APROBADO' : 'PENDIENTE'}'),
+                                        trailing: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text('-${formatPesos(g['monto'])}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                                            if (!g['aprobado'])
+                                              IconButton(
+                                                icon: const Icon(Icons.check_circle, color: Colors.green),
+                                                onPressed: () async {
+                                                  await Api.put('/api/v1/gastos/${g['id']}/aprobar', {});
+                                                  _cargarViaticosAdmin();
+                                                  _cargarFinanzas();
+                                                },
+                                              ),
+                                            if (g['foto_recibo'] != null)
+                                              IconButton(
+                                                icon: const Icon(Icons.image, color: Colors.blue),
+                                                onPressed: () => _mostrarFoto(g['foto_recibo'], 'Soporte'),
+                                              ),
+                                          ],
+                                        ),
+                                         // --- PESTAÑA 5: CUADRE DE CAJA ---
+                                        
+                                      )),
+                                      ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+                 _buildCuadreCajaTab(),
+
               ],
             ),
       ),
@@ -3057,7 +4881,7 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
         children: [
           Text(label, style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('\$${amount.toStringAsFixed(0)}', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
+          Text(formatPesos(amount), style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
         ],
       ),
     );
@@ -3075,7 +4899,229 @@ class _FinanzasScreenState extends State<FinanzasScreen> {
       ),
     );
   }
+  Widget _buildCuadreCajaTab() {
+    final c = _cuadreCalculado;
+final efectivoEsperado = (c?['efectivo_esperado'] ?? 0) as num;
+final transferenciaEsperada = (c?['transferencia_esperada'] ?? 0) as num;
+final efectivoContado = _parsePeso(_efectivoContadoController.text);
+final transferenciaContada = _parsePeso(_transferenciaContadaController.text);
+final diferencia = efectivoContado - efectivoEsperado;
+final difTransf = transferenciaContada - transferenciaEsperada;
+final cuadraEfectivo = diferencia.abs() < 1;
+final cuadraTransf = difTransf.abs() < 1;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: _seleccionarFechaCuadre,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orange.shade300),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Rango: $_fechaCuadreDesdeStr → $_fechaCuadreHastaStr', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
+                       const Icon(Icons.calendar_today, color: Colors.orange),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          if (_isLoadingCuadre)
+            const Center(child: CircularProgressIndicator())
+          else if (c != null) ...[
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Movimientos del día', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const Divider(),
+                    _filaCuadre('Base inicial', c['base_inicial'] ?? 0),
+                    _filaCuadre('Ventas efectivo', c['ventas_efectivo'] ?? 0),
+                    _filaCuadre('Abonos efectivo', c['abonos_efectivo'] ?? 0),
+                    _filaCuadre('Recogidas', c['recogidas'] ?? 0),
+                    _filaCuadre('Compras efectivo', -(c['compras_efectivo'] ?? 0)),
+                    _filaCuadre('Gastos empresa efectivo', -(c['gastos_empresa_efectivo'] ?? 0)),
+                    _filaCuadre('Gastos personal efectivo', -(c['gastos_personal_efectivo'] ?? 0)),
+                    _filaCuadre('Viáticos', -(c['viaticos'] ?? 0)),
+                    const Divider(),
+                    _filaCuadre('EFECTIVO ESPERADO', c['efectivo_esperado'] ?? 0, bold: true),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Transferencias', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const Divider(),
+                    _filaCuadre('Ventas transferencia', c['ventas_transferencia'] ?? 0),
+                    _filaCuadre('Abonos transferencia', c['abonos_transferencia'] ?? 0),
+                    _filaCuadre('Gastos empresa transferencia', -(c['gastos_empresa_transferencia'] ?? 0)),
+                    const Divider(),
+                    _filaCuadre('TRANSFERENCIA ESPERADA', c['transferencia_esperada'] ?? 0, bold: true),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Conteo físico', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const Divider(),
+                   TextField(
+  controller: _efectivoContadoController,
+  keyboardType: TextInputType.number,
+  inputFormatters: [MilesColombiaInputFormatter()],
+  onChanged: (_) => setState(() {}),
+  decoration: const InputDecoration(
+    labelText: 'Efectivo contado',
+    prefixText: '\$ ',
+    border: OutlineInputBorder(),
+  ),
+),
+const SizedBox(height: 10),
+TextField(
+  controller: _transferenciaContadaController,
+  keyboardType: TextInputType.number,
+  inputFormatters: [MilesColombiaInputFormatter()],
+  onChanged: (_) => setState(() {}),
+  decoration: const InputDecoration(
+    labelText: 'Transferencia contada',
+    prefixText: '\$ ',
+    border: OutlineInputBorder(),
+  ),
+),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _observacionCuadreController,
+                      decoration: const InputDecoration(labelText: 'Observación'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: cuadraEfectivo ? Colors.green.shade50 : (diferencia.abs() <= 5000 ? Colors.orange.shade50 : Colors.red.shade50),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: cuadraEfectivo ? Colors.green : (diferencia.abs() <= 5000 ? Colors.orange : Colors.red)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+  cuadraEfectivo
+      ? '✅ Efectivo cuadra'
+      : (diferencia < 0
+          ? '⚠️ Faltó en efectivo: ${formatPesos(diferencia.abs())}'
+          : '⚠️ Sobró en efectivo: ${formatPesos(diferencia)}'),
+  style: TextStyle(
+    fontWeight: FontWeight.bold,
+    color: cuadraEfectivo
+        ? Colors.green
+        : (diferencia.abs() <= 5000 ? Colors.orange : Colors.red),
+  ),
+),
+const SizedBox(height: 4),
+Text(
+  cuadraTransf
+      ? '✅ Transferencias cuadran'
+      : (difTransf < 0
+          ? '⚠️ Faltó en transferencias: ${formatPesos(difTransf.abs())}'
+          : '⚠️ Sobró en transferencias: ${formatPesos(difTransf)}'),
+  style: TextStyle(
+    fontWeight: FontWeight.bold,
+    color: cuadraTransf ? Colors.green : Colors.orange,
+  ),
+),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              onPressed: _isLoadingCuadre ? null : _guardarCuadre,
+              icon: const Icon(Icons.save),
+              label: const Text('GUARDAR CUADRE'),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 50),
+                backgroundColor: Colors.orange,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 24),
+          const Text('Cuadres históricos', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const SizedBox(height: 8),
+          ..._cuadresHistorial.map((h) {
+  final dif = (h['diferencia'] ?? 0) as num;
+  final etiqueta = dif == 0
+      ? 'Cuadró'
+      : (dif < 0
+          ? 'Faltó ${formatPesos(dif.abs())}'
+          : 'Sobró ${formatPesos(dif)}');
+  return Card(
+    margin: const EdgeInsets.only(bottom: 8),
+    child: ListTile(
+      title: Text(h['fecha'], style: const TextStyle(fontWeight: FontWeight.bold)),
+      subtitle: Text(
+        'Esperado: ${formatPesos(h['efectivo_esperado'])} | Contado: ${formatPesos(h['efectivo_contado'])}'
+      ),
+      trailing: Text(
+        etiqueta,
+        style: TextStyle(
+          fontWeight: FontWeight.bold,
+          color: dif == 0 ? Colors.green : Colors.red,
+        ),
+      ),
+    ),
+  );
+}).toList(),
+
+        ],
+      ),
+    );
+  }
+
+  Widget _filaCuadre(String label, dynamic valor, {bool bold = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          Text('\$${valor.toString()}', style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+        ],
+      ),
+    );
+  }
+
 }
+
 
 // ==========================================
 // PANTALLA 11: GESTIÓN DE MENSAJEROS (RECUPERADA)
@@ -3177,11 +5223,21 @@ class GestionPersonalScreen extends StatefulWidget {
 class _GestionPersonalScreenState extends State<GestionPersonalScreen> {
   List<dynamic> _usuarios = [];
   bool _isLoading = false;
+  List<dynamic> _ubicaciones = []; // <--- NUEVA VARIABLE
 
   @override
   void initState() {
     super.initState();
     _cargarUsuarios();
+    _cargarUbicaciones(); // <--- NUEVA LLAMADA
+  }
+
+  // NUEVA FUNCIÓN
+  Future<void> _cargarUbicaciones() async {
+    try {
+      _ubicaciones = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      setState(() {});
+    } catch (e) { debugPrint('Error ubicaciones: $e'); }
   }
 
   Future<void> _cargarUsuarios() async {
@@ -3200,6 +5256,7 @@ class _GestionPersonalScreenState extends State<GestionPersonalScreen> {
     final telController = TextEditingController(text: usuario['telefono'] ?? '');
     final dirController = TextEditingController(text: usuario['direccion'] ?? '');
     final notasController = TextEditingController(text: usuario['notas'] ?? '');
+    int? ubicacionSeleccionada = usuario['ubicacion_id'];
     bool isSaving = false;
 
     showDialog(
@@ -3218,7 +5275,16 @@ class _GestionPersonalScreenState extends State<GestionPersonalScreen> {
                 const SizedBox(height: 8),
                 TextField(controller: dirController, decoration: const InputDecoration(labelText: 'Dirección', prefixIcon: Icon(Icons.location_on))),
                 const SizedBox(height: 8),
-                TextField(controller: notasController, maxLines: 3, decoration: const InputDecoration(labelText: 'Notas / Horario / Observaciones', prefixIcon: Icon(Icons.notes))),
+                               TextField(controller: notasController, maxLines: 3, decoration: const InputDecoration(labelText: 'Notas / Horario / Observaciones', prefixIcon: Icon(Icons.notes))),
+                const SizedBox(height: 12),
+                // NUEVO DROPDOWN DE BODEGA
+                DropdownButtonFormField<int>(
+                  initialValue: ubicacionSeleccionada,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Bodega Asignada (Turno)', prefixIcon: Icon(Icons.warehouse)),
+                  items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text('${u['codigo']} - ${u['nombre']}'))).toList(),
+                  onChanged: (v) => setDialogState(() => ubicacionSeleccionada = v),
+                ),
               ],
             ),
           ),
@@ -3232,6 +5298,7 @@ class _GestionPersonalScreenState extends State<GestionPersonalScreen> {
                     "telefono": telController.text.trim(),
                     "direccion": dirController.text.trim(),
                     "notas": notasController.text.trim(),
+                    "ubicacion_id": ubicacionSeleccionada,
                   });
                   if (!mounted) return;
                   Navigator.pop(context);
@@ -3587,6 +5654,2428 @@ class _TrasladoScreenState extends State<TrasladoScreen> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+// Función para formatear números como Pesos Colombianos (ej: 50000 -> $ 50.000)
+String formatPesos(num valor) {
+  final str = valor.toStringAsFixed(0);
+  return '\$${str.replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]}.')}';
+}
+
+String parsePesosToDigits(String text) => text.replaceAll(RegExp(r'[^0-9]'), '');
+
+double parsePesosDouble(String text) {
+  final clean = parsePesosToDigits(text);
+  return double.tryParse(clean) ?? 0;
+}
+
+class PesosInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    final digits = newValue.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return const TextEditingValue(text: '');
+    final number = int.parse(digits);
+    final formatted = number.toString().replaceAllMapped(
+      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+      (m) => '${m[1]}.',
+    );
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: formatted.length),
+    );
+  }
+}
+
+// ==========================================
+// PANTALLA 15: DISTRIBUCIÓN MAYORISTA (RUTAS)
+// ==========================================
+class DistribucionRutasScreen extends StatefulWidget {
+  const DistribucionRutasScreen({super.key});
+  @override
+  State<DistribucionRutasScreen> createState() => _DistribucionRutasScreenState();
+  
+}
+
+class _DistribucionRutasScreenState extends State<DistribucionRutasScreen> {
+  List<dynamic> _distribuidores = [];
+  List<dynamic> _pipetas = [];
+  List<dynamic> _rutasDespachadas = [];
+  List<dynamic> _carros = [];
+  List<dynamic> _cuadreCamion = [];
+  final _observacionRetornoController = TextEditingController();
+  Map<String, List<dynamic>> _pipetasPorMarca = {};
+  bool _isLoading = false;
+  String _userRole = 'ADMIN';
+  DateTime _fechaSeleccionada = DateTime.now().add(const Duration(days: 1));
+  DateTime _fechaRetorno = DateTime.now();
+
+  // Variables para Programar
+  int? _distribuidorSeleccionado;
+  Map<int, TextEditingController> _cantidadesControllers = {};
+  Map<String, double> _preciosCalculados = {};
+  String _tipoPagoSeleccionado = 'EFECTIVO';
+  
+  // Variables para Bodeguero
+  List<dynamic> _cargaBodeguero = [];
+
+  // Variables para Retorno
+  int? _carroRetornoSeleccionado;
+  Map<int, TextEditingController> _llenosRetornoControllers = {};
+  Map<int, TextEditingController> _vaciosRetornoControllers = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _cargarRol();
+    _initData();
+  }
+
+  Future<void> _logout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.clear();
+    if (!mounted) return;
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const LoginScreen()));
+  }
+
+  @override
+  void dispose() {
+    for (var c in _cantidadesControllers.values) { c.dispose(); }
+    for (var c in _llenosRetornoControllers.values) { c.dispose(); }
+    for (var c in _vaciosRetornoControllers.values) { c.dispose(); }
+    super.dispose();
+  }
+
+  Future<void> _cargarRol() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _userRole = prefs.getString('rol') ?? 'ADMIN';
+    });
+  }
+
+  Future<void> _initData() async {
+    setState(() => _isLoading = true);
+    try {
+      final clis = await Api.get('/api/v1/clientes') as List<dynamic>;
+      _distribuidores = clis.where((c) => c['es_distribuidor'] == true).toList();
+      
+      _pipetas = await Api.get('/api/v1/tipos-pipeta') as List<dynamic>;
+      
+      final ubis = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
+      _carros = ubis.where((u) => u['tipo'] == 'CARRO').toList();
+
+      _pipetasPorMarca.clear();
+      for (var p in _pipetas) {
+        final codigo = p['codigo'].toString().toUpperCase();
+        String marca = "OTRAS";
+        if (codigo.startsWith('R')) marca = "ROSOGAS";
+        else if (codigo.startsWith('V')) marca = "VIDAGAS";
+        else if (codigo.startsWith('F')) marca = "FEDEGAS";
+        else if (codigo.startsWith('C')) marca = "CIC";
+        else if (codigo.startsWith('G')) marca = "GASES DE ANTIOQUIA / GAS PAIS";
+
+        if (!_pipetasPorMarca.containsKey(marca)) {
+          _pipetasPorMarca[marca] = [];
+        }
+        _pipetasPorMarca[marca]!.add(p);
+        
+        _cantidadesControllers[p['id']] = TextEditingController(text: "0");
+        _llenosRetornoControllers[p['id']] = TextEditingController(text: "0");
+        _vaciosRetornoControllers[p['id']] = TextEditingController(text: "0");
+      }
+
+      // Cargar matriz de precios para calcular precios de distribuidor
+            try {
+        final matriz = await Api.get('/api/v1/precios/matriz') as List<dynamic>;
+        _preciosCalculados.clear();
+        for (var m in matriz) {
+          _preciosCalculados[m['categoria']] = (m['precio_distribuidor'] ?? 0).toDouble();
+        }
+      } catch (e) {
+        debugPrint('Error cargando matriz precios: $e');
+      }
+
+    } catch (e) {
+      debugPrint('Error init rutas: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  String get _fechaStr => "${_fechaSeleccionada.year}-${_fechaSeleccionada.month.toString().padLeft(2, '0')}-${_fechaSeleccionada.day.toString().padLeft(2, '0')}";
+  String get _fechaRetornoStr => "${_fechaRetorno.year}-${_fechaRetorno.month.toString().padLeft(2, '0')}-${_fechaRetorno.day.toString().padLeft(2, '0')}";
+
+  Future<void> _seleccionarFecha() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _fechaSeleccionada,
+      firstDate: DateTime.now(),
+      lastDate: DateTime(2030),
+    );
+    if (picked != null) {
+      setState(() => _fechaSeleccionada = picked);
+      _cargarBodeguero();
+    }
+  }
+
+Future<void> _seleccionarFechaRetorno() async {
+  final picked = await showDatePicker(
+    context: context,
+    initialDate: _fechaRetorno,
+    firstDate: DateTime(2024),
+    lastDate: DateTime(2030),
+  );
+  if (picked != null) {
+    setState(() => _fechaRetorno = picked);
+  }
+}
+
+
+  Future<void> _guardarProgramacion() async {
+    if (_distribuidorSeleccionado == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes seleccionar un distribuidor'), backgroundColor: Colors.orange));
+      return;
+    }
+
+            List<Map<String, dynamic>> detalles = [];
+    for (var p in _pipetas) {
+      final cant = int.tryParse(_cantidadesControllers[p['id']]!.text) ?? 0;
+      if (cant > 0) {
+        final cat = RegExp(r'(\d+)').firstMatch(p['codigo'] ?? '')?.group(1) ?? 'OTRAS';
+        detalles.add({
+          "tipo_pipeta_id": p['id'],
+          "cantidad": cant,
+          "precio_unitario": _preciosCalculados[cat] ?? 0,
+          "tipo_pago": _tipoPagoSeleccionado,
+        });
+      }
+    }
+
+    if (detalles.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Asigna al menos una cantidad'), backgroundColor: Colors.orange));
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      await Api.post('/api/v1/rutas/programar', {
+        "distribuidor_id": _distribuidorSeleccionado,
+        "fecha_carga": _fechaStr,
+        "detalles": detalles
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ruta programada con éxito'), backgroundColor: Colors.green));
+      
+      for (var c in _cantidadesControllers.values) { c.text = "0"; }
+      setState(() => _distribuidorSeleccionado = null);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+    Future<void> _cargarBodeguero() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await Api.get('/api/v1/bodeguero/carga/$_fechaStr') as List<dynamic>;
+      setState(() {
+        _cargaBodeguero = res;
+      }); // <--- setState aquí es la clave para que la vista se actualice
+    } catch (e) {
+      debugPrint('Error bodeguero: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _cargarCuadreCamion() async {
+    if (_carroRetornoSeleccionado == null) return;
+    try {
+      final res = await Api.get('/api/v1/rutas/cuadre/$_fechaRetornoStr/$_carroRetornoSeleccionado') as List<dynamic>;
+      setState(() => _cuadreCamion = res);
+    } catch (e) {
+      debugPrint('Error cuadre: $e');
+    }
+  }
+
+  bool get _hayDiferenciaRetorno {
+    for (var c in _cuadreCamion) {
+      final id = c['tipo_pipeta_id'];
+      final realL = int.tryParse(_llenosRetornoControllers[id]?.text ?? '0') ?? 0;
+      final realV = int.tryParse(_vaciosRetornoControllers[id]?.text ?? '0') ?? 0;
+      final espL = (c['esperado_llenos'] ?? 0) as int;
+      final espV = (c['esperado_vacios'] ?? 0) as int;
+      if (realL != espL || realV != espV) return true;
+    }
+    return false;
+  }
+
+
+  Future<void> _cargarDespachadas() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await Api.get('/api/v1/rutas/despachadas/$_fechaStr') as List<dynamic>;
+      setState(() => _rutasDespachadas = res);
+    } catch (e) {
+      debugPrint('Error rutas despachadas: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _despacharAlCarro() async {
+    if (_cargaBodeguero.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay cargue para despachar hoy'), backgroundColor: Colors.orange));
+      return;
+    }
+    if (_carros.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay vehículos (CARRO) creados en Ajustes'), backgroundColor: Colors.red));
+      return;
+    }
+
+    int? carroSeleccionado = _carros.first['id'];
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿A qué camión despachamos?'),
+        content: DropdownButtonFormField<int>(
+          initialValue: carroSeleccionado,
+          items: _carros.map((c) => DropdownMenuItem<int>(value: c['id'], child: Text('${c['codigo']} - ${c['nombre']}'))).toList(),
+          onChanged: (v) => carroSeleccionado = v,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              setState(() => _isLoading = true);
+              try {
+                await Api.post('/api/v1/rutas/despachar/$_fechaStr', {"carro_id": carroSeleccionado});
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Despachado exitosamente al camión'), backgroundColor: Colors.green));
+                  _cargarBodeguero();
+                }
+              } catch (e) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+              } finally {
+                if (mounted) setState(() => _isLoading = false);
+              }
+            },
+            child: const Text('Despachar', style: TextStyle(color: Colors.white)),
+          )
+        ],
+      )
+    );
+  }
+
+  Future<void> _despacharAlCarroEspecifico(String nombreDistribuidor) async {
+    if (_carros.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No hay vehículos (CARRO) creados en Ajustes'), backgroundColor: Colors.red));
+      return;
+    }
+
+    int? carroSeleccionado = _carros.first['id'];
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Despachar a $nombreDistribuidor'),
+        content: DropdownButtonFormField<int>(
+          initialValue: carroSeleccionado,
+          items: _carros.map((c) => DropdownMenuItem<int>(value: c['id'], child: Text('${c['codigo']} - ${c['nombre']}'))).toList(),
+          onChanged: (v) => carroSeleccionado = v,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                        onPressed: () async {
+              Navigator.pop(ctx); // Cerramos el diálogo
+              setState(() => _isLoading = true);
+              try {
+                await Api.post('/api/v1/rutas/despachar/$_fechaStr', {
+                  "carro_id": carroSeleccionado,
+                  "distribuidor_nombre": nombreDistribuidor
+                });
+                
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Despachado a $nombreDistribuidor exitosamente'), backgroundColor: Colors.green));
+                                  }
+                            } catch (e) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+              } finally {
+                if (mounted) {
+                  setState(() => _isLoading = false);
+                  await _cargarBodeguero(); // <--- AQUÍ, en el finally, se recarga siempre
+                }
+              }            },
+            child: const Text('Despachar', style: TextStyle(color: Colors.white)),
+          )
+        ],
+      )
+    );
+  }
+
+
+  Future<void> _guardarRetorno() async {
+    if (_carroRetornoSeleccionado == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Selecciona el camión que regresa'), backgroundColor: Colors.orange));
+      return;
+    }
+
+    List<Map<String, dynamic>> detalles = [];
+    for (var p in _pipetas) {
+      final llenos = int.tryParse(_llenosRetornoControllers[p['id']]!.text) ?? 0;
+      final vacios = int.tryParse(_vaciosRetornoControllers[p['id']]!.text) ?? 0;
+      if (llenos > 0 || vacios > 0) {
+        detalles.add({
+          "tipo_pipeta_id": p['id'], 
+          "llenos_retorno": llenos,
+          "vacios_retorno": vacios
+        });
+      }
+    }
+
+    if (detalles.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No ingresaste cantidades para devolver'), backgroundColor: Colors.orange));
+      return;
+    }
+
+    if (_hayDiferenciaRetorno && _observacionRetornoController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Hay diferencia en el cuadre. Escribe una observación obligatoria.'), backgroundColor: Colors.orange),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      await Api.post('/api/v1/rutas/retorno', {
+  "carro_id": _carroRetornoSeleccionado,
+  "fecha_retorno": _fechaRetornoStr,
+  "detalles": detalles,
+  "observacion": _observacionRetornoController.text.trim(),
+});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Retorno registrado. Inventario devuelto a bodega.'), backgroundColor: Colors.green));
+      _observacionRetornoController.clear();
+      setState(() => _cuadreCamion = []);
+
+      for (var p in _pipetas) { 
+        _llenosRetornoControllers[p['id']]!.text = "0"; 
+        _vaciosRetornoControllers[p['id']]!.text = "0"; 
+      }
+      setState(() => _carroRetornoSeleccionado = null);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool esBodeguero = _userRole == 'BODEGUERO';
+    final int numTabs = esBodeguero ? 2 : 4; // 3 pestañas para el admin
+
+    return DefaultTabController(
+      length: numTabs,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(esBodeguero ? 'Cargue de Camiones' : 'Distribución Mayorista'),
+          backgroundColor: Colors.orange,
+          foregroundColor: Colors.white,
+            actions: [
+    IconButton(
+      icon: const Icon(Icons.request_quote),
+      tooltip: 'Mis Viáticos',
+      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MisViaticosScreen())),
+    ),
+    IconButton(icon: const Icon(Icons.logout), onPressed: _logout, tooltip: 'Cerrar Sesión'),
+  ],
+           
+            bottom: TabBar(
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: Colors.white,
+            tabs: [
+              if (!esBodeguero) const Tab(text: 'Programar Carga', icon: Icon(Icons.assignment)),
+              const Tab(text: 'Vista Bodeguero', icon: Icon(Icons.inventory)),
+              const Tab(text: 'Retorno Camión', icon: Icon(Icons.assignment_return)), 
+              if (!esBodeguero) const Tab(text: 'En Ruta', icon: Icon(Icons.local_shipping)),
+            ],
+          ),
+        ),
+        body: _isLoading 
+          ? const Center(child: CircularProgressIndicator())
+          : TabBarView(
+              children: [
+                // PESTAÑA 1: PROGRAMAR
+                if (!esBodeguero)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                                                // --- FECHA DE CARGUE VISIBLE ---
+                        InkWell(
+                          onTap: _seleccionarFecha,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.orange.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.orange.shade300),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Fecha de cargue: $_fechaStr',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange),
+                                ),
+                                const Icon(Icons.calendar_today, color: Colors.orange),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        // --- FIN FECHA DE CARGUE ---
+                        DropdownButtonFormField<int>(
+                          initialValue: _distribuidorSeleccionado,
+                          decoration: const InputDecoration(labelText: 'Seleccionar Distribuidor', prefixIcon: Icon(Icons.store)),
+                          items: _distribuidores.map((d) => DropdownMenuItem<int>(value: d['id'], child: Text(d['nombre']))).toList(),
+                          onChanged: (v) => setState(() => _distribuidorSeleccionado = v),
+                        ),
+
+                        
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          initialValue: _tipoPagoSeleccionado,
+                          decoration: const InputDecoration(
+                            labelText: 'Tipo de pago',
+                            prefixIcon: Icon(Icons.payments),
+                          ),
+                          items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                          onChanged: (v) => setState(() => _tipoPagoSeleccionado = v!),
+                        ),
+
+
+                        const SizedBox(height: 16),
+                        const Text('Cantidades a enviar:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 8),
+                        Expanded(
+                          child: ListView.builder(
+                            itemCount: _pipetasPorMarca.keys.length,
+                            itemBuilder: (context, index) {
+                              final marca = _pipetasPorMarca.keys.elementAt(index);
+                              final pipetasDeEstaMarca = _pipetasPorMarca[marca]!;
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                    margin: const EdgeInsets.only(top: 12, bottom: 8),
+                                    decoration: BoxDecoration(
+                                      color: Colors.orange.shade50,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: Colors.orange.shade200),
+                                    ),
+                                    child: Text(marca, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.orange.shade900)),
+                                  ),
+                                  GridView.builder(
+                                    shrinkWrap: true,
+                                    physics: const NeverScrollableScrollPhysics(),
+                                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                      maxCrossAxisExtent: 200, crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 2.5,
+                                    ),
+                                    itemCount: pipetasDeEstaMarca.length,
+                                    itemBuilder: (context, i) {
+                                      final p = pipetasDeEstaMarca[i];
+                                      return Card(
+                                        elevation: 1, margin: EdgeInsets.zero,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                                                                                  child: Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              mainAxisAlignment: MainAxisAlignment.center,
+                                              children: [
+                                                Text(p['codigo'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                                Text(
+  '\$${(_preciosCalculados[RegExp(r'(\d+)').firstMatch(p['codigo'] ?? '')?.group(1) ?? 'OTRAS'] ?? 0).toStringAsFixed(0)}',
+  style: const TextStyle(fontSize: 10, color: Colors.green, fontWeight: FontWeight.bold),
+),
+                                              ],
+                                            ),
+                                            SizedBox(
+                                              width: 60,
+                                              child: TextField(
+                                                controller: _cantidadesControllers[p['id']],
+                                                keyboardType: TextInputType.number,
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue),
+                                                decoration: const InputDecoration(hintText: '0', isDense: true, contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 4), border: OutlineInputBorder()),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton.icon(
+                          onPressed: _guardarProgramacion,
+                          icon: const Icon(Icons.save),
+                          label: const Text('GUARDAR PROGRAMACIÓN'),
+                          style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                        )
+                      ],
+                    ),
+                  ),
+
+                                // PESTAÑA 2: BODEGUERO (Se muestra siempre)
+                Column(
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      color: Colors.blue.shade50,
+                      child: const Text('LISTA DE CARGUE PARA EL DÍA SELECCIONADO', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.blue)),
+                                     
+                    ),
+                   
+                                       Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      color: Colors.blue.shade100,
+                      child: Text(
+                        'Fecha seleccionada: $_fechaStr',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue),
+                      ),
+                    ),
+                   
+                    Expanded(
+                      child: _cargaBodeguero.isEmpty
+                          ? const Center(child: Text('No hay cargues programados para esta fecha'))
+                          : ListView.builder(
+                              padding: const EdgeInsets.all(16),
+                              itemCount: _cargaBodeguero.length,
+                              itemBuilder: (context, index) {
+                                final item = _cargaBodeguero[index];
+                                final String distribuidor = item['distribuidor'];
+                                final List pipetas = item['pipetas'];
+
+                                return Card(
+                                  elevation: 2,
+                                  margin: const EdgeInsets.only(bottom: 16),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    side: BorderSide(color: Colors.blue.shade200),
+                                  ),
+                                  child: ExpansionTile(
+                                    initiallyExpanded: true,
+                                    leading: const Icon(Icons.store, color: Colors.blue),
+                                    title: Text(distribuidor, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                    children: [
+                                      ...pipetas.map((p) {
+                                        return ListTile(
+                                          leading: const Icon(Icons.propane_tank, color: Colors.orange),
+                                          title: Text(p['codigo']),
+                                          trailing: Text('${p['cantidad']}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.blue)),
+                                        );
+                                      }).toList(),
+                                      // --- BOTÓN DE DESPACHO INDIVIDUAL ---
+                                                                            Padding(
+                                        padding: const EdgeInsets.all(8.0),
+                                        child: ElevatedButton.icon(
+                                          onPressed: () async {
+                                            // 1. Llamamos a la función de despacho
+                                            await _despacharAlCarroEspecifico(distribuidor);
+                                            
+                                            // 2. Pase lo que pase, recargamos la lista
+                                            await _cargarBodeguero(); 
+                                          },
+                                          icon: const Icon(Icons.local_shipping),
+                                          label: Text('DESPACHAR A ${distribuidor.toUpperCase()}'),
+                                          style: ElevatedButton.styleFrom(
+                                            minimumSize: const Size(double.infinity, 45), 
+                                            backgroundColor: Colors.green, 
+                                            foregroundColor: Colors.white
+                                          ),
+                                        ),
+                                      )
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    
+                    // BOTÓN AZUL PARA ACTUALIZAR
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: ElevatedButton.icon(
+                        onPressed: _cargarBodeguero,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('ACTUALIZAR LISTA DE BODEGA'),
+                        style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 50), 
+                            backgroundColor: Colors.blue, 
+                            foregroundColor: Colors.white
+                        ),
+                      ),
+                    )
+                  ],
+                ),
+
+                // PESTAÑA 3: RETORNO DE CAMIÓN
+                   Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                      
+                                                                    InkWell(
+                          onTap: _seleccionarFechaRetorno,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.blueGrey.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.blueGrey.shade200),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Fecha de retorno: $_fechaRetornoStr',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueGrey),
+                                ),
+                                const Icon(Icons.calendar_today, color: Colors.blueGrey),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<int>(
+                          initialValue: _carroRetornoSeleccionado,
+                          decoration: const InputDecoration(labelText: 'Seleccionar Camión que regresa', prefixIcon: Icon(Icons.local_shipping)),
+                          items: _carros.map((c) => DropdownMenuItem<int>(value: c['id'], child: Text('${c['codigo']} - ${c['nombre']}'))).toList(),
+                          onChanged: (v) {
+                            setState(() => _carroRetornoSeleccionado = v);
+                            _cargarCuadreCamion();
+                          },
+                        ),
+                                             
+                       if (_cuadreCamion.isNotEmpty) ...[
+                       const SizedBox(height: 12),
+                       const Text('Cuadre esperado del camión:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                       const SizedBox(height: 8),
+                       ..._cuadreCamion.where((c) => (c['esperado_llenos'] as int) > 0 || (c['esperado_vacios'] as int) > 0).map((c) {
+                       final id = c['tipo_pipeta_id'];
+                       final espL = (c['esperado_llenos'] ?? 0) as int;
+                       final espV = (c['esperado_vacios'] ?? 0) as int;
+                       final realL = int.tryParse(_llenosRetornoControllers[id]?.text ?? '0') ?? 0;
+                       final realV = int.tryParse(_vaciosRetornoControllers[id]?.text ?? '0') ?? 0;
+                       final difL = realL - espL;
+                       final difV = realV - espV;
+                       final ok = difL == 0 && difV == 0;
+                       final color = ok ? Colors.green : (difL.abs() <= 2 && difV.abs() <= 2 ? Colors.orange : Colors.red);
+                       return Card(
+                       margin: const EdgeInsets.only(bottom: 8),
+                       shape: RoundedRectangleBorder(
+                       borderRadius: BorderRadius.circular(8),
+                                side: BorderSide(color: color.withValues(alpha: 0.6)),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text('${c['codigo']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                        Icon(ok ? Icons.check_circle : Icons.warning_amber_rounded, color: color, size: 18),
+                                      ],
+                                    ),
+                                    Text('Salió: ${c['salio']} | Vendió ruta: ${c['vendio_ruta']} | Entregó: ${c['entrego_mayorista']}'),
+                                    Text('Esperado: L=$espL V=$espV', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                                    Text('Real: L=$realL V=$realV (Dif: L=$difL V=$difV)', style: TextStyle(color: color, fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
+                                        
+                        const SizedBox(height: 16),
+                        const Text('Pon las cantidades que regresan (Llenos y Vacíos):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        const SizedBox(height: 8),
+                           Expanded(
+                          child: ListView.builder(
+                            itemCount: _pipetasPorMarca.keys.length, // <--- Usa la agrupación completa
+                            itemBuilder: (context, index) {
+                              final marca = _pipetasPorMarca.keys.elementAt(index);
+                              final pipetasDeEstaMarca = _pipetasPorMarca[marca]!;
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // TÍTULO DE LA MARCA
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                    margin: const EdgeInsets.only(top: 12, bottom: 8),
+                                    decoration: BoxDecoration(
+                                      color: Colors.orange.shade50,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: Colors.orange.shade200),
+                                    ),
+                                    child: Text(marca, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.orange.shade900)),
+                                  ),
+                                  
+                                  // CUADRÍCULA DE REFERENCIAS
+                                  GridView.builder(
+                                    shrinkWrap: true,
+                                    physics: const NeverScrollableScrollPhysics(),
+                                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                      maxCrossAxisExtent: 250, crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 2.0,
+                                    ),
+                                    itemCount: pipetasDeEstaMarca.length,
+                                    itemBuilder: (context, i) {
+                                      final p = pipetasDeEstaMarca[i];
+                                      return Card(
+                                        elevation: 1, margin: EdgeInsets.zero,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
+                                          child: Row(
+                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              Text(p['codigo'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                              Row(
+                                                children: [
+                                                  SizedBox(
+                                                    width: 55,
+                                                    child: TextField(
+                                                      controller: _llenosRetornoControllers[p['id']],
+                                                      keyboardType: TextInputType.number,
+                                                      textAlign: TextAlign.center,
+                                                      decoration: const InputDecoration(labelText: 'Llenos', isDense: true, contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 4), border: OutlineInputBorder()),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  SizedBox(
+                                                    width: 55,
+                                                    child: TextField(
+                                                      controller: _vaciosRetornoControllers[p['id']],
+                                                      keyboardType: TextInputType.number,
+                                                      textAlign: TextAlign.center,
+                                                      decoration: const InputDecoration(labelText: 'Vacíos', isDense: true, contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 4), border: OutlineInputBorder()),
+                                                    ),
+                                                  ),
+                                                ],
+                                              )
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                          onPressed: _guardarRetorno,
+                          icon: const Icon(Icons.assignment_return),
+                          label: const Text('REGISTRAR RETORNO A BODEGA'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 50),
+                            backgroundColor: Colors.blueGrey,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+
+                        if (_hayDiferenciaRetorno)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            child: TextField(
+                              controller: _observacionRetornoController,
+                              decoration: const InputDecoration(
+                                labelText: 'Observación obligatoria (hay diferencia)',
+                                prefixIcon: Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                   ),
+                            // PESTAÑA 4: EN RUTA
+                                  if (!esBodeguero)
+                    Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: InkWell(
+                            onTap: _seleccionarFecha,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: Colors.green.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.green.shade300),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'Fecha: $_fechaStr',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green),
+                                  ),
+                                  const Icon(Icons.calendar_today, color: Colors.green),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(16),
+                          color: Colors.green.shade50,
+                          child: const Text(
+                            'MERCANCÍA EN RUTA (DESPACHADA)',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green),
+                          ),
+                        ),
+                        Expanded(
+                          child: _rutasDespachadas.isEmpty
+                              ? const Center(child: Text('No hay rutas despachadas para esta fecha'))
+                              : ListView.builder(
+                                  padding: const EdgeInsets.all(16),
+                                  itemCount: _rutasDespachadas.length,
+                                  itemBuilder: (context, index) {
+                                    final item = _rutasDespachadas[index];
+                                    return Card(
+                                      elevation: 2,
+                                      margin: const EdgeInsets.only(bottom: 16),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                        side: BorderSide(color: Colors.green.shade200),
+                                      ),
+                                      child: ExpansionTile(
+                                        initiallyExpanded: true,
+                                        leading: const Icon(Icons.local_shipping, color: Colors.green),
+                                        title: Text(
+                                          item['distribuidor'],
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                        ),
+                                        children: (item['pipetas'] as List).map((p) {
+                                          return ListTile(
+                                            leading: const Icon(Icons.propane_tank, color: Colors.orange),
+                                            title: Text(p['codigo']),
+                                            trailing: Text(
+                                              '${p['cantidad']}',
+                                              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.green),
+                                            ),
+                                          );
+                                        }).toList(),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: ElevatedButton.icon(
+                            onPressed: _cargarDespachadas,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('ACTUALIZAR EN RUTA'),
+                            style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(double.infinity, 50),
+                              backgroundColor: Colors.green,
+                              foregroundColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+              ]),
+          ),
+     );
+  }
+}
+
+// ==========================================
+// PANTALLA NUEVA: CUADRES DE CAMIÓN (DIFERENCIAS)
+// ==========================================
+class CuadresCamionScreen extends StatefulWidget {
+  const CuadresCamionScreen({super.key});
+  @override
+  State<CuadresCamionScreen> createState() => _CuadresCamionScreenState();
+}
+
+class _CuadresCamionScreenState extends State<CuadresCamionScreen> {
+  List<dynamic> _cuadres = [];
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    setState(() => _isLoading = true);
+    try {
+      _cuadres = await Api.get('/api/v1/rutas/cuadres-diferencias') as List<dynamic>;
+    } catch (e) {
+      debugPrint('Error cuadres: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Cuadres de Camión con Diferencia'),
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _cargar)],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _cuadres.isEmpty
+              ? const Center(child: Text('No hay diferencias registradas.'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _cuadres.length,
+                  itemBuilder: (context, index) {
+                    final c = _cuadres[index];
+                    final difL = (c['diferencia_llenos'] ?? 0) as int;
+                    final difV = (c['diferencia_vacios'] ?? 0) as int;
+                    final color = (difL.abs() <= 2 && difV.abs() <= 2) ? Colors.orange : Colors.red;
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: color.withValues(alpha: 0.5)),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text('${c['fecha']} · ${c['carro']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                Text('${c['pipeta']}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                              ],
+                            ),
+                            const Divider(),
+                            Text('Esperado: L=${c['esperado_llenos']} V=${c['esperado_vacios']}'),
+                            Text('Real: L=${c['real_llenos']} V=${c['real_vacios']}'),
+                            Text('Diferencia: L=$difL V=$difV', style: TextStyle(fontWeight: FontWeight.bold, color: color)),
+                            if ((c['observacion'] ?? '').toString().trim().isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text('Observación: ${c['observacion']}', style: const TextStyle(fontStyle: FontStyle.italic)),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+
+// ==========================================
+// PANTALLA: MATRIZ DE PRECIOS (POR CATEGORÍA)
+// ==========================================
+class MatrizPreciosScreen extends StatefulWidget {
+  const MatrizPreciosScreen({super.key});
+  @override
+  State<MatrizPreciosScreen> createState() => _MatrizPreciosScreenState();
+}
+
+class _MatrizPreciosScreenState extends State<MatrizPreciosScreen> {
+  List<dynamic> _precios = [];
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _initData();
+  }
+
+  Future<void> _initData() async {
+    setState(() => _isLoading = true);
+    try {
+      _precios = await Api.get('/api/v1/precios/matriz') as List<dynamic>;
+    } catch (e) {
+      debugPrint('Error matriz: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  void _editarPrecio(dynamic precio) {
+    final baseCtrl = TextEditingController(text: '${precio['precio_base'] ?? 0}');
+    final mdPorcCtrl = TextEditingController(text: '${precio['margen_distribuidor_porc'] ?? 0}');
+    final mdFijoCtrl = TextEditingController(text: '${precio['margen_distribuidor_fijo'] ?? 0}');
+    final mcPorcCtrl = TextEditingController(text: '${precio['margen_cliente_porc'] ?? 0}');
+    final mcFijoCtrl = TextEditingController(text: '${precio['margen_cliente_fijo'] ?? 0}');
+    final mrPorcCtrl = TextEditingController(text: '${precio['margen_ruta_porc'] ?? 0}');
+    final mrFijoCtrl = TextEditingController(text: '${precio['margen_ruta_fijo'] ?? 0}');
+    final notasCtrl = TextEditingController(text: precio['notas'] ?? '');
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text('Categoría ${precio['categoria']}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: baseCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Precio base', prefixText: '\$ ')),
+                const SizedBox(height: 8),
+                const Text('Distribuidor:', style: TextStyle(fontWeight: FontWeight.bold)),
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: mdPorcCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '% margen', suffixText: '%'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: mdFijoCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '\$ fijo', prefixText: '\$ '))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text('Cliente final:', style: TextStyle(fontWeight: FontWeight.bold)),
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: mcPorcCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '% margen', suffixText: '%'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: mcFijoCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '\$ fijo', prefixText: '\$ '))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text('Ruta:', style: TextStyle(fontWeight: FontWeight.bold)),
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: mrPorcCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '% margen', suffixText: '%'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: mrFijoCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '\$ fijo', prefixText: '\$ '))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(controller: notasCtrl, decoration: const InputDecoration(labelText: 'Notas (opcional)')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                setDialogState(() => isSaving = true);
+                try {
+                  await Api.post('/api/v1/precios/matriz', {
+                    "categoria": precio['categoria'],
+                    "precio_base": double.tryParse(baseCtrl.text) ?? 0,
+                    "margen_distribuidor_porc": double.tryParse(mdPorcCtrl.text) ?? 0,
+                    "margen_distribuidor_fijo": double.tryParse(mdFijoCtrl.text) ?? 0,
+                    "margen_cliente_porc": double.tryParse(mcPorcCtrl.text) ?? 0,
+                    "margen_cliente_fijo": double.tryParse(mcFijoCtrl.text) ?? 0,
+                    "margen_ruta_porc": double.tryParse(mrPorcCtrl.text) ?? 0,
+                    "margen_ruta_fijo": double.tryParse(mrFijoCtrl.text) ?? 0,
+                    "notas": notasCtrl.text.trim(),
+                  });
+                  if (!mounted) return;
+                  Navigator.pop(context);
+                  _initData();
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Precio actualizado'), backgroundColor: Colors.green));
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
+              },
+              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Matriz de Precios'), backgroundColor: Colors.orange, foregroundColor: Colors.white),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.all(12),
+              children: [
+                const Padding(
+                  padding: EdgeInsets.all(8.0),
+                  child: Text('Configura precio base y márgenes por categoría (tamaño). Aplica a todas las marcas de esa categoría.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                ),
+                ..._precios.map((p) {
+                  return Card(
+                    child: ListTile(
+                      title: Text('Categoría ${p['categoria']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Base: \$${p['precio_base']}'),
+                          Text('Distribuidor: \$${p['precio_distribuidor']}'),
+                          Text('Cliente: \$${p['precio_cliente']}'),
+                          Text('Ruta: \$${p['precio_ruta']}'),
+                        ],
+                      ),
+                      trailing: IconButton(icon: const Icon(Icons.edit, color: Colors.blue), onPressed: () => _editarPrecio(p)),
+                    ),
+                  );
+                }),
+              ],
+            ),
+    );
+  }
+}
+
+class MisViaticosScreen extends StatefulWidget {
+  const MisViaticosScreen({super.key});
+  @override
+  State<MisViaticosScreen> createState() => _MisViaticosScreenState();
+}
+
+class _MisViaticosScreenState extends State<MisViaticosScreen> {
+  List<dynamic> _viaticos = [];
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    setState(() => _isLoading = true);
+    try {
+      _viaticos = await Api.get('/api/v1/viaticos/mios') as List<dynamic>;
+      setState(() {});
+    } catch (e) {
+      debugPrint('Error viaticos: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  void _mostrarDialogoSoporte(int viaticoId) {
+    final descCtrl = TextEditingController();
+    final montoCtrl = TextEditingController();
+    XFile? foto;
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Soportar Gasto de Viático'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: descCtrl,
+                  decoration: const InputDecoration(labelText: 'Concepto / Descripción'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: montoCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Valor gastado', prefixText: '\$ '),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final picker = ImagePicker();
+                    final picked = await picker.pickImage(source: ImageSource.camera, imageQuality: 70);
+                    if (picked != null) {
+                      setDialogState(() => foto = picked);
+                    }
+                  },
+                  icon: const Icon(Icons.camera_alt),
+                  label: Text(foto == null ? 'Tomar Foto del Recibo' : 'Foto lista (${foto!.name})'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                if (descCtrl.text.isEmpty || montoCtrl.text.isEmpty) return;
+                setDialogState(() => isSaving = true);
+                try {
+                  final prefs = await SharedPreferences.getInstance();
+                  final token = prefs.getString('token') ?? '';
+                  var request = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/viaticos/gastos')));
+                  request.headers['Authorization'] = 'Bearer $token';
+                  request.fields['descripcion'] = descCtrl.text.trim();
+                  request.fields['monto'] = montoCtrl.text.trim();
+                  request.fields['viatico_id'] = viaticoId.toString();
+                  if (foto != null) {
+                    final bytes = await foto!.readAsBytes();
+                    request.files.add(http.MultipartFile.fromBytes('foto_recibo', bytes, filename: foto!.name));
+                  }
+                  final streamed = await request.send();
+                  final res = await http.Response.fromStream(streamed);
+                  if (res.statusCode != 200) {
+                    throw Exception(jsonDecode(res.body)['detail'] ?? 'Error al guardar soporte');
+                  }
+                  if (!mounted) return;
+                  Navigator.pop(ctx);
+                  _cargar();
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Soporte enviado'), backgroundColor: Colors.green));
+                } catch (e) {
+                  setDialogState(() => isSaving = false);
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                }
+              },
+              child: isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Mis Viáticos'),
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _cargar)],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _viaticos.isEmpty
+              ? const Center(child: Text('No tienes viáticos asignados'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _viaticos.length,
+                  itemBuilder: (ctx, i) {
+                    final v = _viaticos[i];
+                    final gastos = v['gastos'] as List;
+                    final activo = v['estado'] == 'ACTIVO';
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(color: activo ? Colors.green : Colors.grey.shade300),
+                      ),
+                      child: ExpansionTile(
+                        initiallyExpanded: activo,
+                        title: Text('Viático ${v['fecha']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('Entregado: ${formatPesos(v['monto_entregado'])} | Gastado: ${formatPesos(v['total_gastado'])}'),
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('Sobrante', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+                            Text(formatPesos(v['sobrante']), style: TextStyle(fontWeight: FontWeight.bold, color: (v['sobrante'] as num) >= 0 ? Colors.green : Colors.red)),
+                          ],
+                        ),
+                        children: [
+                          if (v['observacion'] != null && v['observacion'].toString().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                              child: Text('Observación: ${v['observacion']}', style: const TextStyle(fontStyle: FontStyle.italic)),
+                            ),
+                          ...gastos.map((g) => ListTile(
+                            dense: true,
+                            leading: Icon(Icons.receipt_long, color: g['aprobado'] ? Colors.green : Colors.orange),
+                            title: Text(g['descripcion']),
+                            subtitle: Text('${g['fecha']} · ${g['aprobado'] ? 'APROBADO' : 'PENDIENTE'}'),
+                            trailing: Text('-${formatPesos(g['monto'])}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                          )),
+                          if (activo)
+                            Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: ElevatedButton.icon(
+                                onPressed: () => _mostrarDialogoSoporte(v['id']),
+                                icon: const Icon(Icons.add_a_photo),
+                                label: const Text('Soportar Nuevo Gasto'),
+                                style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white, minimumSize: const Size(double.infinity, 45)),
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+class GastosEmpresaScreen extends StatefulWidget {
+  const GastosEmpresaScreen({super.key});
+  @override
+  State<GastosEmpresaScreen> createState() => _GastosEmpresaScreenState();
+}
+
+class _GastosEmpresaScreenState extends State<GastosEmpresaScreen> {
+  List<dynamic> _gastos = [];
+  bool _isLoading = false;
+  DateTimeRange? _rangoFechas;
+
+  final _categorias = ['ARRIENDO', 'SERVICIOS', 'NOMINA', 'IMPUESTOS', 'MANTENIMIENTO', 'PAPELERIA', 'COMBUSTIBLE', 'OTROS'];
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+    Future<void> _cargar() async {
+    setState(() => _isLoading = true);
+    try {
+      String url = '/api/v1/gastos-empresa';
+      if (_rangoFechas != null) {
+        final d = _rangoFechas!.start.toIso8601String().split('T')[0];
+        final h = _rangoFechas!.end.toIso8601String().split('T')[0];
+        url += '?desde=$d&hasta=$h';
+      }
+      _gastos = await Api.get(url) as List<dynamic>;
+      setState(() {});
+    } catch (e) {
+      debugPrint('Error gastos empresa: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+    void _mostrarDialogoNuevo() {
+    final descCtrl = TextEditingController();
+    final montoCtrl = TextEditingController();
+    String categoria = 'OTROS';
+    String metodo = 'EFECTIVO';
+    XFile? foto;
+    bool isSaving = false;
+    String? errorMsg;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ENCABEZADO
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: Colors.red.shade50,
+                        child: const Icon(Icons.business_center, color: Colors.red),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Nuevo Gasto de Empresa',
+                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                            Text('Registra egresos administrativos',
+                                style: TextStyle(fontSize: 12, color: Colors.grey)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+
+                  // CONCEPTO
+                  TextField(
+                    controller: descCtrl,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(
+                      labelText: 'Concepto / Descripción',
+                      hintText: 'Ej. Arriendo local, Energía, Papelería...',
+                      prefixIcon: const Icon(Icons.description_outlined, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // MONTO
+                  TextField(
+                    inputFormatters: [PesosInputFormatter()],
+                    controller: montoCtrl,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    decoration: InputDecoration(
+                      labelText: 'Monto del gasto',
+                      prefixText: '\$ ',
+                      prefixIcon: const Icon(Icons.attach_money, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // CATEGORÍA
+                  DropdownButtonFormField<String>(
+                    initialValue: categoria,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: 'Categoría',
+                      prefixIcon: const Icon(Icons.category_outlined, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    items: _categorias.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                    onChanged: (v) => setDialogState(() => categoria = v!),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // MÉTODO DE PAGO
+                  DropdownButtonFormField<String>(
+                    initialValue: metodo,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: 'Método de pago',
+                      prefixIcon: Icon(
+                        metodo == 'EFECTIVO' ? Icons.payments : Icons.account_balance,
+                        color: Colors.grey,
+                      ),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    items: ['EFECTIVO', 'TRANSFERENCIA']
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                        .toList(),
+                    onChanged: (v) => setDialogState(() => metodo = v!),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // ADJUNTAR SOPORTE CON VISTA PREVIA
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () async {
+                      final picked = await ImagePicker().pickImage(
+                        source: ImageSource.camera,
+                        imageQuality: 70,
+                      );
+                      if (picked != null) setDialogState(() => foto = picked);
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: foto == null ? Colors.grey.shade50 : Colors.green.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: foto == null ? Colors.grey.shade300 : Colors.green.shade400,
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          if (foto == null) ...[
+                            const Icon(Icons.add_a_photo_outlined, color: Colors.grey, size: 28),
+                            const SizedBox(height: 6),
+                            const Text('Adjuntar factura o recibo',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            const Text('Toca para tomar la foto',
+                                style: TextStyle(fontSize: 11, color: Colors.grey)),
+                          ] else ...[
+                            FutureBuilder(
+                              future: foto!.readAsBytes(),
+                              builder: (context, snap) {
+                                if (!snap.hasData) {
+                                  return const SizedBox(
+                                    height: 80,
+                                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                  );
+                                }
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.memory(
+                                    snap.data!,
+                                    height: 110,
+                                    fit: BoxFit.cover,
+                                  ),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.check_circle, color: Colors.green, size: 16),
+                                const SizedBox(width: 6),
+                                Text(
+                                  foto!.name,
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(width: 8),
+                                const Text('(Cambiar)',
+                                    style: TextStyle(fontSize: 11, color: Colors.blue)),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Text(errorMsg!, style: const TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold)),
+                  ],
+
+                  const SizedBox(height: 20),
+
+                  // BOTONES
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 46),
+                          ),
+                          child: const Text('Cancelar', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: isSaving
+                              ? null
+                              : () async {
+                                  if (descCtrl.text.trim().isEmpty || montoCtrl.text.trim().isEmpty) {
+                                    setDialogState(() => errorMsg = 'Ingresa el concepto y el monto');
+                                    return;
+                                  }
+                                 final montoVal = parsePesosDouble(montoCtrl.text);
+                                  if (montoVal == null || montoVal <= 0) {
+                                    setDialogState(() => errorMsg = 'Monto inválido');
+                                    return;
+                                  }
+                                  setDialogState(() {
+                                    isSaving = true;
+                                    errorMsg = null;
+                                  });
+                                  try {
+                                    final prefs = await SharedPreferences.getInstance();
+                                    final token = prefs.getString('token') ?? '';
+                                    var req = http.MultipartRequest('POST', Uri.parse(ApiConfig.url('/api/v1/gastos-empresa')));
+                                    req.headers['Authorization'] = 'Bearer $token';
+                                    req.fields['descripcion'] = descCtrl.text.trim();
+                                    req.fields['monto'] = montoVal.toString();
+                                    req.fields['categoria'] = categoria;
+                                    req.fields['metodo_pago'] = metodo;
+                                    if (foto != null) {
+                                      final bytes = await foto!.readAsBytes();
+                                      req.files.add(http.MultipartFile.fromBytes('foto_recibo', bytes, filename: foto!.name));
+                                    }
+                                    final streamed = await req.send();
+                                    final res = await http.Response.fromStream(streamed);
+                                    if (res.statusCode != 200) {
+                                      throw Exception('Error al guardar en el servidor');
+                                    }
+                                    if (!mounted) return;
+                                    Navigator.pop(ctx);
+                                    _cargar();
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('Gasto registrado con éxito'), backgroundColor: Colors.green),
+                                    );
+                                  } catch (e) {
+                                    setDialogState(() {
+                                      isSaving = false;
+                                      errorMsg = 'No se pudo guardar: $e';
+                                    });
+                                  }
+                                },
+                          icon: isSaving
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : const Icon(Icons.save),
+                          label: Text(isSaving ? 'Guardando...' : 'Guardar'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 46),
+                            backgroundColor: Colors.orange,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    }
+
+      @override
+  Widget build(BuildContext context) {
+    double total = 0;
+    for (var g in _gastos) {
+      total += (g['monto'] as num).toDouble();
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Gastos de la Empresa'),
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+               actions: [
+          if (_rangoFechas != null)
+            IconButton(
+              icon: const Icon(Icons.clear),
+              tooltip: 'Quitar filtro',
+              onPressed: () {
+                setState(() => _rangoFechas = null);
+                _cargar();
+              },
+            ),
+          IconButton(
+            icon: const Icon(Icons.date_range),
+            tooltip: 'Filtrar por fechas',
+            onPressed: () async {
+              final picked = await showDateRangePicker(
+                context: context,
+                firstDate: DateTime(2024),
+                lastDate: DateTime(2030),
+                initialDateRange: _rangoFechas,
+              );
+              if (picked != null) {
+                setState(() => _rangoFechas = picked);
+                _cargar();
+              }
+            },
+          ),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: _cargar),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(16),
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: Colors.red.shade50,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.red.shade200),
+            ),
+            child: Column(
+              children: [
+                const Text('TOTAL GASTOS DE EMPRESA', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                Text(formatPesos(total), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.red)),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: ElevatedButton.icon(
+              onPressed: _mostrarDialogoNuevo,
+              icon: const Icon(Icons.add_business),
+              label: const Text('REGISTRAR GASTO DE EMPRESA'),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 48),
+                backgroundColor: Colors.orange,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _gastos.isEmpty
+                    ? const Center(child: Text('No hay gastos de empresa registrados'))
+                    : ListView.builder(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: _gastos.length,
+                        itemBuilder: (ctx, i) {
+                          final g = _gastos[i];
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            child: ListTile(
+                              leading: CircleAvatar(
+                                backgroundColor: Colors.red.shade50,
+                                child: const Icon(Icons.business_center, color: Colors.red),
+                              ),
+                              title: Text(g['descripcion'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                              subtitle: Text('${g['fecha']} · ${g['categoria']} · ${g['metodo_pago']}'),
+                              trailing: Text('-${formatPesos(g['monto'])}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 15)),
+                            ),
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+class ProveedoresScreen extends StatefulWidget {
+  const ProveedoresScreen({super.key});
+  @override
+  State<ProveedoresScreen> createState() => _ProveedoresScreenState();
+}
+
+class _ProveedoresScreenState extends State<ProveedoresScreen> {
+  List<dynamic> _proveedores = [];
+  bool _isLoading = false;
+
+  @override
+  void initState() { super.initState(); _cargar(); }
+
+  Future<void> _cargar() async {
+    setState(() => _isLoading = true);
+    try {
+      _proveedores = await Api.get('/api/v1/proveedores') as List<dynamic>;
+      setState(() {});
+    } catch (e) { debugPrint('Error proveedores: $e'); }
+    finally { setState(() => _isLoading = false); }
+  }
+
+  void _dialogo({dynamic prov}) {
+    final nom = TextEditingController(text: prov?['nombre'] ?? '');
+    final nit = TextEditingController(text: prov?['nit'] ?? '');
+    final tel = TextEditingController(text: prov?['telefono'] ?? '');
+    final cont = TextEditingController(text: prov?['contacto'] ?? '');
+    final dir = TextEditingController(text: prov?['direccion'] ?? '');
+    final notas = TextEditingController(text: prov?['notas'] ?? '');
+    bool saving = false;
+    String? errorMsg;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: Colors.brown.shade50,
+                        child: Icon(
+                          prov == null ? Icons.local_shipping : Icons.edit,
+                          color: Colors.brown,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              prov == null ? 'Nuevo Proveedor' : 'Editar Proveedor',
+                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                            ),
+                            const Text(
+                              'Datos de contacto y facturación',
+                              style: TextStyle(fontSize: 12, color: Colors.grey),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  TextField(
+                    controller: nom,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: InputDecoration(
+                      labelText: 'Nombre / Razón social *',
+                      hintText: 'Ej. Gases del Norte S.A.S.',
+                      prefixIcon: const Icon(Icons.business, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: nit,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'NIT / Cédula',
+                      prefixIcon: const Icon(Icons.badge_outlined, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: tel,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: 'Teléfono',
+                      prefixIcon: const Icon(Icons.phone, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: cont,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: InputDecoration(
+                      labelText: 'Persona de contacto',
+                      prefixIcon: const Icon(Icons.person_outline, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: dir,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(
+                      labelText: 'Dirección',
+                      prefixIcon: const Icon(Icons.location_on_outlined, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: notas,
+                    maxLines: 2,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(
+                      labelText: 'Notas / Observaciones',
+                      prefixIcon: const Icon(Icons.notes, color: Colors.grey),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      errorMsg!,
+                      style: const TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: saving ? null : () => Navigator.pop(ctx),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 46),
+                          ),
+                          child: const Text(
+                            'Cancelar',
+                            style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  if (nom.text.trim().isEmpty) {
+                                    setSt(() => errorMsg = 'El nombre del proveedor es obligatorio');
+                                    return;
+                                  }
+                                  setSt(() {
+                                    saving = true;
+                                    errorMsg = null;
+                                  });
+                                  try {
+                                    final body = {
+                                      "nombre": nom.text.trim(),
+                                      "nit": nit.text.trim(),
+                                      "telefono": tel.text.trim(),
+                                      "contacto": cont.text.trim(),
+                                      "direccion": dir.text.trim(),
+                                      "notas": notas.text.trim(),
+                                    };
+                                    if (prov == null) {
+                                      await Api.post('/api/v1/proveedores', body);
+                                    } else {
+                                      await Api.put('/api/v1/proveedores/${prov['id']}', body);
+                                    }
+                                    if (!mounted) return;
+                                    Navigator.pop(ctx);
+                                    _cargar();
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(prov == null ? 'Proveedor creado' : 'Proveedor actualizado'),
+                                        backgroundColor: Colors.green,
+                                      ),
+                                    );
+                                  } catch (e) {
+                                    setSt(() {
+                                      saving = false;
+                                      errorMsg = 'No se pudo guardar: $e';
+                                    });
+                                  }
+                                },
+                          icon: saving
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.save),
+                          label: Text(saving ? 'Guardando...' : 'Guardar'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 46),
+                            backgroundColor: Colors.orange,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Proveedores'),
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(icon: const Icon(Icons.add), onPressed: () => _dialogo()),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: _cargar),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _proveedores.isEmpty
+              ? const Center(child: Text('No hay proveedores registrados'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _proveedores.length,
+                  itemBuilder: (ctx, i) {
+                    final p = _proveedores[i];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: const CircleAvatar(child: Icon(Icons.local_shipping)),
+                        title: Text(p['nombre'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('NIT: ${p['nit'] ?? '-'} | Tel: ${p['telefono'] ?? '-'}\nContacto: ${p['contacto'] ?? '-'}'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () => _dialogo(prov: p),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () async {
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (c) => AlertDialog(
+                                    title: const Text('¿Eliminar proveedor?'),
+                                    content: Text('Se eliminará "${p['nombre']}".'),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(c, false),
+                                        child: const Text('Cancelar'),
+                                      ),
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(c, true),
+                                        child: const Text('Eliminar', style: TextStyle(color: Colors.red)),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok != true) return;
+                                try {
+                                  await Api.delete('/api/v1/proveedores/${p['id']}');
+                                  _cargar();
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('No se puede eliminar (puede tener compras registradas): $e'),
+                                        backgroundColor: Colors.red,
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+
+class ComprasScreen extends StatefulWidget {
+  const ComprasScreen({super.key});
+  @override
+  State<ComprasScreen> createState() => _ComprasScreenState();
+}
+
+class _ComprasScreenState extends State<ComprasScreen> {
+  List<dynamic> _compras = [];
+  List<dynamic> _proveedores = [];
+  List<dynamic> _ubicaciones = [];
+  List<dynamic> _pipetas = [];
+  bool _isLoading = false;
+
+  @override
+  void initState() { super.initState(); _initData(); }
+
+     Future<void> _initData() async {
+    setState(() => _isLoading = true);
+    final results = await Future.wait([
+      Api.get('/api/v1/compras').catchError((_) => <dynamic>[]),
+      Api.get('/api/v1/proveedores').catchError((_) => <dynamic>[]),
+      Api.get('/api/v1/ubicaciones').catchError((_) => <dynamic>[]),
+      Api.get('/api/v1/tipos-pipeta').catchError((_) => <dynamic>[]),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _compras = results[0] as List<dynamic>;
+      _proveedores = results[1] as List<dynamic>;
+      _ubicaciones = results[2] as List<dynamic>;
+      _pipetas = results[3] as List<dynamic>;
+      _isLoading = false;
+    });
+  }
+
+
+    void _dialogoNuevaCompra() {
+    int? provId;
+    int? ubiId;
+    String tipoPago = 'EFECTIVO';
+    final factCtrl = TextEditingController();
+    final obsCtrl = TextEditingController();
+    final Map<int, TextEditingController> cantCtrls = {};
+    final Map<int, TextEditingController> precioCtrls = {};
+    for (var p in _pipetas) {
+      cantCtrls[p['id']] = TextEditingController(text: '0');
+      precioCtrls[p['id']] = TextEditingController(text: '');
+    }
+    bool saving = false;
+
+    double calcularTotal() {
+      double total = 0;
+      for (var p in _pipetas) {
+        final c = int.tryParse(cantCtrls[p['id']]!.text) ?? 0;
+        final pr = parsePesosDouble(precioCtrls[p['id']]!.text);
+        total += c * pr;
+      }
+      return total;
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 620, maxWidth: 760),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const CircleAvatar(
+                          backgroundColor: Color(0xFFFFF3E0),
+                          child: Icon(Icons.shopping_cart_checkout, color: Colors.orange),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text('Registrar Compra', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        ),
+                        IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            initialValue: provId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Proveedor', prefixIcon: Icon(Icons.local_shipping)),
+                            items: _proveedores.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text(p['nombre'], overflow: TextOverflow.ellipsis))).toList(),
+                            onChanged: (v) => setSt(() => provId = v),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            initialValue: ubiId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Bodega destino', prefixIcon: Icon(Icons.warehouse)),
+                            items: _ubicaciones.map((u) => DropdownMenuItem<int>(value: u['id'], child: Text('${u['codigo']} - ${u['nombre']}', overflow: TextOverflow.ellipsis))).toList(),
+                            onChanged: (v) => setSt(() => ubiId = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: tipoPago,
+                            decoration: const InputDecoration(labelText: 'Tipo de pago', prefixIcon: Icon(Icons.payments)),
+                            items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                            onChanged: (v) => setSt(() => tipoPago = v!),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: factCtrl,
+                            decoration: const InputDecoration(labelText: 'N° Factura / Remisión', prefixIcon: Icon(Icons.receipt_long)),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Cantidades y costo unitario:', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                    const SizedBox(height: 8),
+                    GridView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                        maxCrossAxisExtent: 340,
+                        mainAxisExtent: 78,
+                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 8,
+                      ),
+                      itemCount: _pipetas.length,
+                      itemBuilder: (ctx, i) {
+                        final p = _pipetas[i];
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.shade50,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.orange.shade200),
+                          ),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 50,
+                                child: Text(p['codigo'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: TextField(
+                                  controller: cantCtrls[p['id']],
+                                  keyboardType: TextInputType.number,
+                                  textAlign: TextAlign.center,
+                                  onChanged: (_) => setSt(() {}),
+                                  decoration: const InputDecoration(labelText: 'Cant', isDense: true, contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 6)),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                flex: 2,
+                                child: TextField(
+                                  controller: precioCtrls[p['id']],
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [PesosInputFormatter()],
+                                  textAlign: TextAlign.right,
+                                  onChanged: (_) => setSt(() {}),
+                                  decoration: const InputDecoration(labelText: 'Costo Unit', prefixText: '\$ ', isDense: true, contentPadding: EdgeInsets.symmetric(vertical: 8, horizontal: 6)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: obsCtrl,
+                      decoration: const InputDecoration(labelText: 'Observación', prefixIcon: Icon(Icons.notes)),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.blue.shade200),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('TOTAL COMPRA:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                          Text(formatPesos(calcularTotal()), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.blue)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  if (provId == null || ubiId == null) {
+                                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Selecciona proveedor y bodega'), backgroundColor: Colors.orange));
+                                    return;
+                                  }
+                                  List<Map<String, dynamic>> detalles = [];
+                                  for (var p in _pipetas) {
+                                    final c = int.tryParse(cantCtrls[p['id']]!.text) ?? 0;
+                                    final pr = parsePesosDouble(precioCtrls[p['id']]!.text);
+                                    if (c > 0) {
+                                      detalles.add({"tipo_pipeta_id": p['id'], "cantidad_llenos": c, "precio_unitario": pr});
+                                    }
+                                  }
+                                  if (detalles.isEmpty) {
+                                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ingresa al menos una cantidad mayor a 0'), backgroundColor: Colors.orange));
+                                    return;
+                                  }
+                                  setSt(() => saving = true);
+                                  try {
+                                    await Api.post('/api/v1/compras', {
+                                      "proveedor_id": provId,
+                                      "ubicacion_id": ubiId,
+                                      "numero_factura": factCtrl.text.trim(),
+                                      "tipo_pago": tipoPago,
+                                      "observacion": obsCtrl.text.trim(),
+                                      "detalles": detalles,
+                                    });
+                                    if (!mounted) return;
+                                    Navigator.pop(ctx);
+                                    _initData();
+                                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Compra registrada con éxito'), backgroundColor: Colors.green));
+                                  } catch (e) {
+                                    setSt(() => saving = false);
+                                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
+                                  }
+                                },
+                          icon: saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.save),
+                          label: Text(saving ? 'Guardando...' : 'Guardar Compra'),
+                          style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Compras / Entradas de Inventario'),
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(icon: const Icon(Icons.add_shopping_cart), onPressed: _dialogoNuevaCompra),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: _initData),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _compras.isEmpty
+              ? const Center(child: Text('No hay compras registradas'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _compras.length,
+                  itemBuilder: (ctx, i) {
+                    final c = _compras[i];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: const CircleAvatar(child: Icon(Icons.inventory)),
+                        title: Text('${c['proveedor']} · Fact: ${c['numero_factura'] ?? 'S/N'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('${c['fecha']} | Bodega: ${c['ubicacion']} | Pago: ${c['tipo_pago']}\nSaldo pendiente: ${formatPesos(c['saldo_pendiente'])}'),
+                        trailing: Text(formatPesos(c['total']), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+
+class MilesColombiaInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
+    if (newValue.text.isEmpty) return newValue;
+    final numStr = newValue.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (numStr.isEmpty) return newValue.copyWith(text: '');
+    final formatted = numStr.replaceAllMapped(
+        RegExp(r'(\d)(?=(\d{3})+(?!\d))'), (m) => '${m[1]}.');
+    return newValue.copyWith(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: formatted.length),
     );
   }
 }

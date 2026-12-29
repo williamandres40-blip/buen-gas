@@ -12,6 +12,8 @@ class ApiException implements Exception {
 }
 
 class Api {
+  static const Duration _timeout = Duration(seconds: 15);
+
   static Future<String> _token() async {
     final p = await SharedPreferences.getInstance();
     return p.getString('token') ?? '';
@@ -26,7 +28,10 @@ class Api {
   }
 
   static Future<dynamic> get(String path) async {
-    final res = await http.get(Uri.parse(ApiConfig.url(path)), headers: await _headers());
+    final res = await http.get(
+      Uri.parse(ApiConfig.url(path)),
+      headers: await _headers(),
+    ).timeout(_timeout);
     return _handle(res);
   }
 
@@ -35,7 +40,7 @@ class Api {
       Uri.parse(ApiConfig.url(path)),
       headers: await _headers(json: true),
       body: jsonEncode(body),
-    );
+    ).timeout(_timeout);
     return _handle(res);
   }
 
@@ -44,12 +49,15 @@ class Api {
       Uri.parse(ApiConfig.url(path)),
       headers: await _headers(json: true),
       body: jsonEncode(body),
-    );
+    ).timeout(_timeout);
     return _handle(res);
   }
 
   static Future<dynamic> delete(String path) async {
-    final res = await http.delete(Uri.parse(ApiConfig.url(path)), headers: await _headers());
+    final res = await http.delete(
+      Uri.parse(ApiConfig.url(path)),
+      headers: await _headers(),
+    ).timeout(_timeout);
     return _handle(res);
   }
 
