@@ -3522,6 +3522,8 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     bool esClienteOcasional = true;
     bool isSaving = false;
 
+    XFile? fotoComprobante;
+
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -3618,6 +3620,17 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                     }
                   }),
                 ),
+                if (tipoPago == 'TRANSFERENCIA') ...[
+  const SizedBox(height: 12),
+  PhotoThumb(
+    file: fotoComprobante,
+    label: 'Foto del comprobante',
+    onTap: () async {
+      final img = await pickImageWithChoice(context);
+      if (img != null) setDialogState(() => fotoComprobante = img);
+    },
+  ),
+],
               ],
             ),
           ),
@@ -3639,6 +3652,15 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Selecciona qué pipeta vacía recibiste'), backgroundColor: Colors.orange));
                   return;
                 }
+if (tipoPago == 'TRANSFERENCIA' && fotoComprobante == null) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content: Text('Debes subir la foto del comprobante'),
+      backgroundColor: Colors.orange,
+    ),
+  );
+  return;
+}
 
                 setDialogState(() => isSaving = true);
                 try {
@@ -3659,6 +3681,14 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
                     request.fields['tipo_pipeta_recibe_id'] = pipetaRecibeId.toString();
                   }
 
+if (fotoComprobante != null) {
+  final bytes = await fotoComprobante!.readAsBytes();
+  request.files.add(http.MultipartFile.fromBytes(
+    'foto_comprobante',
+    bytes,
+    filename: fotoComprobante!.name,
+  ));
+}
                   var streamedResponse = await request.send();
                   var response = await http.Response.fromStream(streamedResponse);
 
