@@ -626,7 +626,7 @@ def listar_clientes(db: Session = Depends(get_db), current_user: UsuarioDB = Dep
         "telefono": c.telefono,
         "direccion": c.direccion,
         "barrio": c.barrio,
-        "saldo_cartera": float(c.saldo_cartera),
+        "saldo_cartera": float(c.saldo_cartera or 0),
         "es_distribuidor": c.es_distribuidor,
         "observaciones": c.observaciones
     } for c in db.query(ClienteDB).all()]
@@ -1799,7 +1799,7 @@ def historial_cliente(cliente_id: int, db: Session = Depends(get_db), current_us
         "barrio": cliente.barrio,
         "telefono": cliente.telefono,
         "observaciones": cliente.observaciones,
-        "saldo_cartera": float(cliente.saldo_cartera),
+        "saldo_cartera": float(cliente.saldo_cartera or 0),
         "historial_ventas": historial,
     }
 
