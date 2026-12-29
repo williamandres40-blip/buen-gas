@@ -1134,17 +1134,33 @@ def obtener_finanzas(
     balance = ingresos - egresos
 
     # Historial de gastos (para mostrar en la lista)
-    historial_gastos = [{
-        "id": g.id,
-        "descripcion": g.descripcion,
-        "monto": float(g.monto),
-        "fecha": g.fecha.strftime("%Y-%m-%d %H:%M"),
-        "aprobado": g.aprobado,
-        "origen": g.origen,
-        "asignado_a": (g.usuario.username if g.usuario else "N/A"),
-        "foto_recibo": g.foto_recibo,
-    } for g in gastos_q]
+       # Usuarios para mapear el nombre
+    usuario_ids = set()
+    for g in gastos_q:
+        if g.usuario_id:
+            usuario_ids.add(g.usuario_id)
+        if g.mensajero_id:
+            usuario_ids.add(g.mensajero_id)
+    usuarios_map = {}
+    if usuario_ids:
+        for u in db.query(UsuarioDB).filter(UsuarioDB.id.in_(usuario_ids)).all():
+            usuarios_map[u.id] = u.username
 
+    # Historial de gastos (para mostrar en la lista)
+    historial_gastos = []
+    for g in gastos_q:
+        uid = g.usuario_id or g.mensajero_id
+        historial_gastos.append({
+            "id": g.id,
+            "descripcion": g.descripcion,
+            "monto": float(g.monto),
+            "fecha": g.fecha.strftime("%Y-%m-%d %H:%M"),
+            "aprobado": g.aprobado,
+            "origen": g.origen,
+            "asignado_a": usuarios_map.get(uid, "N/A"),
+            "foto_recibo": g.foto_recibo,
+        })
+        
     return {
         "desde": fecha_ini.strftime("%Y-%m-%d"),
         "hasta": fecha_fin.strftime("%Y-%m-%d"),
