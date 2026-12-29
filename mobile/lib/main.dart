@@ -4287,28 +4287,8 @@ String get _fechaResumenHastaStr => "${_fechaResumenHasta.year}-${_fechaResumenH
     } catch (e) { debugPrint('Error viaticos admin: $e'); }
   }
 
- Future<void> _cargarFinanzas() async {
+Future<void> _cargarFinanzas() async {
   setState(() => _isLoading = true);
-  Future<void> _seleccionarFechaResumen() async {
-    final picked = await showDateRangePicker(
-      context: context,
-      firstDate: DateTime(2024),
-      lastDate: DateTime(2030),
-      initialDateRange: DateTimeRange(
-        start: _fechaResumenDesde,
-        end: _fechaResumenHasta,
-      ),
-    );
-    if (picked != null) {
-      setState(() {
-        _fechaResumenDesde = picked.start;
-        _fechaResumenHasta = picked.end;
-      });
-      _cargarFinanzas();
-    }
-  }
-
-
   try {
     final res = await Api.get(
       '/api/v1/finanzas?desde=$_fechaResumenDesdeStr&hasta=$_fechaResumenHastaStr'
