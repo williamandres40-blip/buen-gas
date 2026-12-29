@@ -366,7 +366,6 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
 
   Future<void> _initData() async {
     try {
-      _clientes = await Api.get('/api/v1/clientes') as List<dynamic>;
       _mensajeros = await Api.get('/api/v1/usuarios/mensajeros') as List<dynamic>;
       _ubicaciones = await Api.get('/api/v1/ubicaciones') as List<dynamic>;
       
@@ -400,11 +399,12 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
         String busqueda = "";
         return StatefulBuilder(
           builder: (context, setModalState) {
-            final filtrados = _clientes.where((c) {
-              final nombre = (c['nombre'] ?? '').toString().toLowerCase();
-              final tel = (c['telefono'] ?? '').toString();
-              return nombre.contains(busqueda.toLowerCase()) || tel.contains(busqueda);
-            }).toList();
+            // Si la búsqueda es corta, no filtres localmente
+final filtrados = _clientes.where((c) {
+  final nombre = (c['nombre'] ?? '').toString().toLowerCase();
+  final tel = (c['telefono'] ?? '').toString();
+  return nombre.contains(busqueda.toLowerCase()) || tel.contains(busqueda);
+}).toList();
 
             return Container(
               height: MediaQuery.of(context).size.height * 0.75,
