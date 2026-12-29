@@ -391,87 +391,120 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
   }
 
     void _abrirBuscadorClientes() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) {
-        String busqueda = "";
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            // Si la búsqueda es corta, no filtres localmente
-final filtrados = _clientes.where((c) {
-  final nombre = (c['nombre'] ?? '').toString().toLowerCase();
-  final tel = (c['telefono'] ?? '').toString();
-  return nombre.contains(busqueda.toLowerCase()) || tel.contains(busqueda);
-}).toList();
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) {
+      String busqueda = "";
+      List<dynamic> resultados = [];
+      bool cargando = false;
 
-            return Container(
-              height: MediaQuery.of(context).size.height * 0.75,
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Buscar Cliente', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                      // BOTÓN DE + PARA CREAR CLIENTE
-                      IconButton(
-                        icon: const Icon(Icons.add_circle, color: Colors.orange, size: 30),
-                        onPressed: () {
-                          Navigator.pop(ctx); // Cierra el buscador
-                          _abrirDialogoCrearClienteRapido(); // Abre el formulario
-                        },
-                        tooltip: 'Crear nuevo cliente',
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      hintText: 'Escribe el nombre o celular...',
-                      prefixIcon: const Icon(Icons.search),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      return StatefulBuilder(
+        builder: (context, setModalState) {
+          Future<void> buscar(String texto) async {
+            if (texto.trim().isEmpty) {
+              setModalState(() {
+                resultados = [];
+                cargando = false;
+              });
+              return;
+            }
+            setModalState(() => cargando = true);
+            try {
+              final res = await Api.get(
+                  '/api/v1/clientes?q=${Uri.encodeComponent(texto.trim())}&limit=50'
+              ) as List<dynamic>;
+              if (context.mounted) {
+                setModalState(() {
+                  resultados = res;
+                  cargando = false;
+                });
+              }
+            } catch (e) {
+              debugPrint('Error buscando clientes: $e');
+              if (context.mounted) {
+                setModalState(() {
+                  resultados = [];
+                  cargando = false;
+                });
+              }
+            }
+          }
+
+          return Container(
+            height: MediaQuery.of(context).size.height * 0.75,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Buscar Cliente',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle, color: Colors.orange, size: 30),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _abrirDialogoCrearClienteRapido();
+                      },
+                      tooltip: 'Crear nuevo cliente',
                     ),
-                    onChanged: (val) {
-                      Future.delayed(const Duration(milliseconds: 250), () {
-                        if (context.mounted) setModalState(() => busqueda = val);
-                      });
-                    },
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  autofocus: true,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    hintText: 'Escribe el teléfono o nombre...',
+                    prefixIcon: const Icon(Icons.search),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: filtrados.isEmpty
-                        ? const Center(child: Text('No se encontraron clientes. Usa el + para crearlo.'))
-                        : ListView.builder(
-                            itemCount: filtrados.length,
-                            itemBuilder: (context, index) {
-                              final c = filtrados[index];
-                              return Card(
-                                child: ListTile(
-                                  leading: const CircleAvatar(child: Icon(Icons.person)),
-                                  title: Text(c['nombre'], style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  subtitle: Text(
-                                    "📞 ${c['telefono'] ?? 'Sin teléfono'} | 📍 ${c['direccion'] ?? 'Sin dirección'}${c['barrio'] != null && c['barrio'].toString().isNotEmpty ? ' - B/ ${c['barrio']}' : ''}"
+                  onChanged: (val) {
+                    busqueda = val;
+                    buscar(val);
+                  },
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: cargando
+                      ? const Center(child: CircularProgressIndicator())
+                      : resultados.isEmpty
+                          ? const Center(
+                              child: Text('No se encontraron clientes. Usa el + para crearlo.'),
+                            )
+                          : ListView.builder(
+                              itemCount: resultados.length,
+                              itemBuilder: (context, index) {
+                                final c = resultados[index];
+                                return Card(
+                                  child: ListTile(
+                                    leading: const CircleAvatar(child: Icon(Icons.person)),
+                                    title: Text(c['nombre'],
+                                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                                    subtitle: Text(
+                                      "📞 ${c['telefono'] ?? 'Sin teléfono'} | 📍 ${c['direccion'] ?? 'Sin dirección'}${c['barrio'] != null && c['barrio'].toString().isNotEmpty ? ' - B/ ${c['barrio']}' : ''}",
+                                    ),
+                                    onTap: () {
+                                      setState(() => _clienteSeleccionado = c);
+                                      Navigator.pop(ctx);
+                                    },
                                   ),
-                                  onTap: () {
-                                    setState(() => _clienteSeleccionado = c);
-                                    Navigator.pop(ctx);
-                                  },
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
+                                );
+                              },
+                            ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
 
       void _abrirDialogoCrearClienteRapido() {
     final nomController = TextEditingController();
