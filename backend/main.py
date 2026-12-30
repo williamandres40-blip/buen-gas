@@ -1623,6 +1623,7 @@ async def marcar_entrega(
     cantidad_recibe: int = Form(0),
     foto_entrega: UploadFile = File(None),
     foto_comprobante: UploadFile = File(None),
+    tipo_pago: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user: UsuarioDB = Depends(get_current_user),
 ):
@@ -1666,10 +1667,14 @@ async def marcar_entrega(
         return {"status": "success", "mensaje": "Entrega registrada"}
 
     if se_entrego:
+        if tipo_pago:
+            venta.tipo_pago = tipo_pago.upper()
+
         # Si el pago es TRANSFERENCIA, la foto del comprobante es obligatoria
         if venta.tipo_pago == "TRANSFERENCIA" and not ruta_comprobante:
             raise HTTPException(400, "Debes subir la foto del comprobante de la transferencia")
 
+        
         if recibe_vacio and tipo_pipeta_recibe_id and cantidad_recibe > 0:
             venta.tipo_pipeta_recibe_id = tipo_pipeta_recibe_id
             venta.cantidad_recibe = cantidad_recibe
@@ -1725,6 +1730,8 @@ async def marcar_entrega(
                 cliente.saldo_cartera = Decimal(str(cliente.saldo_cartera)) - Decimal(str(venta.total))
                 if cliente.saldo_cartera < 0:
                     cliente.saldo_cartera = Decimal("0")
+
+
 
     db.commit()
     _liberar_si_sin_pendientes(db, current_user.id)

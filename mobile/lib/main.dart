@@ -1061,11 +1061,13 @@ class _MovimientoScreenState extends State<MovimientoScreen> {
                     ),
 
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: _tipoPago, isExpanded: true, decoration: const InputDecoration(labelText: 'Pago', prefixIcon: Icon(Icons.payment)),
-                    items: ['EFECTIVO', 'TRANSFERENCIA', 'CREDITO'].map((e) => DropdownMenuItem(value: e, child: Text(e, style: const TextStyle(fontSize: 12)))).toList(),
-                    onChanged: (v) => setState(() => _tipoPago = v!),
-                  ),
+                DropdownButtonFormField<String>(
+  initialValue: _tipoPago == 'TRANSFERENCIA' ? 'EFECTIVO' : _tipoPago,
+  isExpanded: true,
+  decoration: const InputDecoration(labelText: 'Pago', prefixIcon: Icon(Icons.payment)),
+  items: ['EFECTIVO', 'CREDITO'].map((e) => DropdownMenuItem(value: e, child: Text(e, style: const TextStyle(fontSize: 12)))).toList(),
+  onChanged: (v) => setState(() => _tipoPago = v!),
+),
                 ],
               ),
             ),
@@ -3246,17 +3248,40 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
 
     Future<void> _marcarEntregado(int ventaId, {int cantidadRecibePrometida = 0, String? tipoPago}) async {
     // 1. Preguntar si se entregó
-    bool? seEntrego = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('¿Se pudo entregar?'),
-        content: const Text('Si no se entregó, deberás tomar una foto de la novedad.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No entregado', style: TextStyle(color: Colors.red))),
-          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Sí, entregado')),
+    String tipoPagoSeleccionado = (tipoPago == 'CREDITO') ? 'CREDITO' : 'EFECTIVO';
+
+bool? seEntrego = await showDialog<bool>(
+  context: context,
+  builder: (context) => StatefulBuilder(
+    builder: (context, setDialogState) => AlertDialog(
+      title: const Text('¿Se pudo entregar?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Si no se entregó, deberás tomar una foto de la novedad.'),
+          const SizedBox(height: 16),
+          if (tipoPago != 'CREDITO') ...[
+            const Text('Forma de pago:', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<String>(
+              initialValue: tipoPagoSeleccionado,
+              decoration: const InputDecoration(labelText: 'Forma de pago', prefixIcon: Icon(Icons.payments)),
+              items: ['EFECTIVO', 'TRANSFERENCIA'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+              onChanged: (v) => setDialogState(() => tipoPagoSeleccionado = v!),
+            ),
+          ] else
+            const Text('Este pedido es a CRÉDITO. No se puede cambiar la forma de pago.',
+                style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
         ],
       ),
-    );
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No entregado', style: TextStyle(color: Colors.red))),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Sí, entregado')),
+      ],
+    ),
+  ),
+);
     if (seEntrego == null) return;
 
     // 2. Si se entregó y el pedido prometía vacíos, preguntar si los recibió
@@ -3450,7 +3475,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       }
     }
 
-    if (seEntrego == true && tipoPago == 'TRANSFERENCIA') {
+    if (seEntrego == true && tipoPagoSeleccionado == 'TRANSFERENCIA') {
       imageComprobante = await pickImageWithChoice(context);
       if (imageComprobante == null) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes subir la foto del comprobante de la transferencia.'), backgroundColor: Colors.orange));
@@ -3466,6 +3491,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       request.headers['Authorization'] = 'Bearer ${prefs.getString('token') ?? ''}';
       request.fields['se_entrego'] = seEntrego.toString();
       request.fields['recibe_vacio'] = recibeVacio.toString();
+      request.fields['tipo_pago'] = tipoPagoSeleccionado;
       if (tipoPipetaRecibeId != null) {
         request.fields['tipo_pipeta_recibe_id'] = tipoPipetaRecibeId.toString();
       }
