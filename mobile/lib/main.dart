@@ -3244,7 +3244,7 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
     );
   }
 
-    Future<void> _marcarEntregado(int ventaId, {int cantidadRecibePrometida = 0}) async {
+    Future<void> _marcarEntregado(int ventaId, {int cantidadRecibePrometida = 0, String? tipoPago}) async {
     // 1. Preguntar si se entregó
     bool? seEntrego = await showDialog<bool>(
       context: context,
@@ -3438,12 +3438,22 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       cantidadRecibeReal = result['cantidad'] ?? 0;
     }
 
-    // 3. Si no se entregó, pedir foto de novedad
-    XFile? image;
+        // 3. Fotos obligatorias
+    XFile? imageEntrega;
+    XFile? imageComprobante;
+
     if (seEntrego == false) {
-      image = await pickImageWithChoice(context);
-      if (image == null) {
+      imageEntrega = await pickImageWithChoice(context);
+      if (imageEntrega == null) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes subir una foto como evidencia.'), backgroundColor: Colors.orange));
+        return;
+      }
+    }
+
+    if (seEntrego == true && tipoPago == 'TRANSFERENCIA') {
+      imageComprobante = await pickImageWithChoice(context);
+      if (imageComprobante == null) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Debes subir la foto del comprobante de la transferencia.'), backgroundColor: Colors.orange));
         return;
       }
     }
@@ -3461,9 +3471,13 @@ class _MensajeroScreenState extends State<MensajeroScreen> {
       }
       request.fields['cantidad_recibe'] = cantidadRecibeReal.toString();
 
-      if (image != null) {
-        final bytes = await image.readAsBytes();
-        request.files.add(http.MultipartFile.fromBytes('foto_entrega', bytes, filename: image.name));
+           if (imageEntrega != null) {
+        final bytes = await imageEntrega.readAsBytes();
+        request.files.add(http.MultipartFile.fromBytes('foto_entrega', bytes, filename: imageEntrega.name));
+      }
+      if (imageComprobante != null) {
+        final bytes = await imageComprobante.readAsBytes();
+        request.files.add(http.MultipartFile.fromBytes('foto_comprobante', bytes, filename: imageComprobante.name));
       }
 
       var streamedResponse = await request.send();
@@ -3922,6 +3936,7 @@ Future<void> _actualizarPrecioVentaRuta(
                   onPressed: () => _marcarEntregado(
   p['id'],
   cantidadRecibePrometida: (p['cantidad_recibe'] ?? 0) as int,
+  tipoPago: p['tipo_pago']?.toString(),
 ),
                   icon: const Icon(Icons.camera_alt),
                   label: const Text('Registrar Visita / Entrega'),

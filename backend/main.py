@@ -1623,6 +1623,7 @@ async def marcar_entrega(
     tipo_pipeta_recibe_id: Optional[int] = Form(None),
     cantidad_recibe: int = Form(0),
     foto_entrega: UploadFile = File(None),
+    foto_comprobante: UploadFile = File(None),
     db: Session = Depends(get_db),
     current_user: UsuarioDB = Depends(get_current_user),
 ):
@@ -1636,19 +1637,28 @@ async def marcar_entrega(
     if venta.estado_entrega != "PENDIENTE":
         raise HTTPException(400, "Esta venta ya fue procesada")
 
-        # Si es venta mayorista, solo marcar entregado sin preguntar vacíos
+    ruta_foto = _save_upload(foto_entrega, "entrega") if foto_entrega else None
+    ruta_comprobante = _save_upload(foto_comprobante, "comprobante") if foto_comprobante else None
+
+    # Si es venta mayorista, solo marcar entregado sin preguntar vacíos
     if venta.es_venta_mayorista:
         venta.estado_entrega = "ENTREGADO"
+        venta.fecha_entrega = datetime.utcnow()
+        if ruta_foto:
+            venta.foto_entrega = ruta_foto
+        if ruta_comprobante:
+            venta.foto_comprobante = ruta_comprobante
         db.commit()
         _liberar_si_sin_pendientes(db, current_user.id)
         db.commit()
         return {"status": "success", "mensaje": "Venta mayorista marcada como entregada"}
 
-          # Si es venta mayorista o venta de cilindro: marcar entregado directo sin validar vacío
+    # Si es venta mayorista o venta de cilindro: marcar entregado directo sin validar vacío
     if venta.es_venta_mayorista or venta.es_venta_cilindro:
-        ruta_foto = _save_upload(foto_entrega, "entrega")
         if ruta_foto:
             venta.foto_entrega = ruta_foto
+        if ruta_comprobante:
+            venta.foto_comprobante = ruta_comprobante
         venta.estado_entrega = "ENTREGADO"
         venta.fecha_entrega = datetime.utcnow()
         db.commit()
@@ -1656,11 +1666,12 @@ async def marcar_entrega(
         db.commit()
         return {"status": "success", "mensaje": "Entrega registrada"}
 
-    ruta_foto = _save_upload(foto_entrega, "entrega")
-
     if se_entrego:
+        # Si el pago es TRANSFERENCIA, la foto del comprobante es obligatoria
+        if venta.tipo_pago == "TRANSFERENCIA" and not ruta_comprobante:
+            raise HTTPException(400, "Debes subir la foto del comprobante de la transferencia")
+
         if recibe_vacio and tipo_pipeta_recibe_id and cantidad_recibe > 0:
-            # El mensajero SÍ recibió el vacío → guardamos datos reales y sumamos al inventario
             venta.tipo_pipeta_recibe_id = tipo_pipeta_recibe_id
             venta.cantidad_recibe = cantidad_recibe
 
@@ -1679,7 +1690,6 @@ async def marcar_entrega(
                 ))
             venta.estado_entrega = "ENTREGADO"
         else:
-            # No recibió vacío (o no lo prometió)
             if venta.cantidad_recibe and venta.cantidad_recibe > 0:
                 venta.estado_entrega = "NOVEDAD_VACIO"
             else:
@@ -1687,13 +1697,15 @@ async def marcar_entrega(
 
         if ruta_foto:
             venta.foto_entrega = ruta_foto
+        if ruta_comprobante:
+            venta.foto_comprobante = ruta_comprobante
+        venta.fecha_entrega = datetime.utcnow()
     else:
         if not ruta_foto:
             raise HTTPException(400, "La foto es obligatoria para reportar una novedad")
         venta.estado_entrega = "NOVEDAD"
         venta.foto_novedad = ruta_foto
 
-        # Devolver stock a la bodega de origen
         inv = db.query(InventarioDB).filter(
             InventarioDB.ubicacion_id == venta.ubicacion_id,
             InventarioDB.tipo_pipeta_id == venta.tipo_pipeta_id,
@@ -1708,7 +1720,6 @@ async def marcar_entrega(
             db.add(inv)
         _audit(db, venta.ubicacion_id, venta.tipo_pipeta_id, venta.cantidad, 0, "NOVEDAD", venta.id, current_user.id)
 
-        # Ajustar cartera si era crédito
         if venta.tipo_pago == "CREDITO" and venta.cliente_id:
             cliente = db.query(ClienteDB).filter(ClienteDB.id == venta.cliente_id).first()
             if cliente:
@@ -1720,6 +1731,7 @@ async def marcar_entrega(
     _liberar_si_sin_pendientes(db, current_user.id)
     db.commit()
     return {"status": "success", "mensaje": "Entrega registrada" if se_entrego else "Novedad registrada"}
+
 
 @app.post("/api/v1/ventas/{venta_id}/reasignar")
 def reasignar_venta(venta_id: int, data: ReasignarRequest, db: Session = Depends(get_db), current_user: UsuarioDB = Depends(get_current_user)):
